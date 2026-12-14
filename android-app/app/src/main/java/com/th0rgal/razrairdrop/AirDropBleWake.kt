@@ -77,12 +77,24 @@ object AirDropBleWake {
 
     private fun syncLocked(appContext: Context): Boolean = when {
         shareActive -> {
-            AirDropWakeService.sync(appContext, active = true, lowPower = false)
-            startLocked(appContext, lowPower = false)
+            if (!hasPermission(appContext)) {
+                Log.w(TAG, "BLUETOOTH_ADVERTISE not granted; skipping AirDropWakeService")
+                AirDropWakeService.sync(appContext, active = false, lowPower = false)
+                false
+            } else {
+                AirDropWakeService.sync(appContext, active = true, lowPower = false)
+                startLocked(appContext, lowPower = false)
+            }
         }
         discoverableActive -> {
-            AirDropWakeService.sync(appContext, active = true, lowPower = true)
-            true
+            if (!hasPermission(appContext)) {
+                Log.w(TAG, "BLUETOOTH_ADVERTISE not granted; skipping AirDropWakeService")
+                AirDropWakeService.sync(appContext, active = false, lowPower = true)
+                false
+            } else {
+                AirDropWakeService.sync(appContext, active = true, lowPower = true)
+                true
+            }
         }
         else -> {
             AirDropWakeService.sync(appContext, active = false, lowPower = true)

@@ -2,10 +2,11 @@
 # Reproducible static ARM64 (aarch64-unknown-linux-musl) build for owly / owlyd / omdrop-owl.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 WORK_DIR="${WORK_DIR:-$PWD/work}"
 OUT_DIR="${OUT_DIR:-$WORK_DIR/out}"
 OMDROP_OWL_URL="${OMDROP_OWL_URL:-https://github.com/t4t5/omdrop-owl.git}"
+OMDROP_OWL_REF="${OMDROP_OWL_REF:-v0.5.0}"
 
 mkdir -p "$WORK_DIR/src" "$WORK_DIR/toolchains/rustup" "$WORK_DIR/toolchains/cargo" "$OUT_DIR"
 
@@ -21,14 +22,22 @@ rustup target add aarch64-unknown-linux-musl >/dev/null 2>&1 || true
 
 SRC_DIR="$WORK_DIR/src/omdrop-owl"
 if [[ ! -d "$SRC_DIR/.git" ]]; then
-  git clone --depth 1 "$OMDROP_OWL_URL" "$SRC_DIR"
+  git clone --depth 1 --branch "$OMDROP_OWL_REF" "$OMDROP_OWL_URL" "$SRC_DIR"
+else
+  git -C "$SRC_DIR" fetch --depth 1 origin "refs/tags/$OMDROP_OWL_REF:refs/tags/$OMDROP_OWL_REF" 2>/dev/null || true
+  git -C "$SRC_DIR" checkout -f "$OMDROP_OWL_REF"
 fi
 git -C "$SRC_DIR" reset --hard HEAD
 git -C "$SRC_DIR" clean -fd
-git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0003-omdrop-owl-musl-renameat2.patch"
-git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0004-omdrop-owl-android-standalone.patch"
-git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0005-owly-mdns-periodic-reannounce.patch"
-git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0006-owly-upload-speed-watchdog.patch"
+for p in \
+  0003-omdrop-owl-musl-renameat2.patch \
+  0004-omdrop-owl-android-standalone.patch \
+  0005-owly-mdns-periodic-reannounce.patch \
+  0006-owly-upload-speed-watchdog.patch \
+  0007-owly-android-progress-and-large-transfers.patch \
+  0008-owly-live-photo-capabilities.patch; do
+  sed 's/\r$//' "$REPO_ROOT/patches/$p" | git -C "$SRC_DIR" apply
+done
 
 CLANG_BIN="${CLANG_BIN:-$(command -v clang-18 || command -v clang)}"
 AR_BIN="${AR_BIN:-$(command -v llvm-ar-18 || command -v llvm-ar)}"

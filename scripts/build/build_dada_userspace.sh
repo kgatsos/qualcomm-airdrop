@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
-# Build static ARM64 owly binary + Xiaomi 15 companion APK inside WSL2 ext4.
+# Build static ARM64 owly binary + Xiaomi companion APK inside WSL2 ext4.
 set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
-WORK_DIR="${WORK_DIR:-/root/dada-airdrop-build/work}"
+TARGET_DEVICE="${TARGET_DEVICE:-dada}"
+if [[ "$TARGET_DEVICE" == "xuanyuan" ]]; then
+  WORK_DIR="${WORK_DIR:-/root/xuanyuan-airdrop-build/work}"
+  APK_NAME="${APK_NAME:-xiaomi15u-airdrop.apk}"
+else
+  WORK_DIR="${WORK_DIR:-/root/dada-airdrop-build/work}"
+  APK_NAME="${APK_NAME:-xiaomi15-airdrop.apk}"
+fi
 OUT_DIR="${OUT_DIR:-$WORK_DIR/out}"
 DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR" "$DIST_DIR"
 
-echo "=== [1/2] Building static ARM64 owly ==="
-sed -i 's/\r$//' \
-  "$REPO_ROOT/scripts/build/build_owly.sh" \
-  "$REPO_ROOT/patches/0003-omdrop-owl-musl-renameat2.patch" \
-  "$REPO_ROOT/patches/0004-omdrop-owl-android-standalone.patch" \
-  "$REPO_ROOT/patches/0005-owly-mdns-periodic-reannounce.patch" \
-  "$REPO_ROOT/patches/0006-owly-upload-speed-watchdog.patch"
-
+echo "=== [1/2] Building static ARM64 owly (0003..0008) ==="
+REPO_ROOT="$REPO_ROOT" \
 WORK_DIR="$WORK_DIR" \
 OUT_DIR="$OUT_DIR" \
 CLANG_BIN="$WORK_DIR/toolchains/clang-r510928/bin/clang" \
 AR_BIN="$WORK_DIR/toolchains/clang-r510928/bin/llvm-ar" \
-  bash "$REPO_ROOT/scripts/build/build_owly.sh"
+  bash <(sed 's/\r$//' "$REPO_ROOT/scripts/build/build_owly.sh")
 
 file "$OUT_DIR/owly-aarch64-musl"
 cp -f "$OUT_DIR/owly-aarch64-musl" "$DIST_DIR/owly-aarch64-musl"
@@ -64,6 +65,6 @@ cd "$APP_WORK"
 "$GRADLE_DIR/bin/gradle" --no-daemon assembleRelease
 
 APK_SRC="$APP_WORK/app/build/outputs/apk/release/app-release.apk"
-cp -f "$APK_SRC" "$DIST_DIR/xiaomi15-airdrop.apk"
-"$SDK_DIR/build-tools/35.0.0/apksigner" verify --verbose "$DIST_DIR/xiaomi15-airdrop.apk"
-ls -lh "$DIST_DIR/owly-aarch64-musl" "$DIST_DIR/xiaomi15-airdrop.apk"
+cp -f "$APK_SRC" "$DIST_DIR/$APK_NAME"
+"$SDK_DIR/build-tools/35.0.0/apksigner" verify --verbose "$DIST_DIR/$APK_NAME"
+ls -lh "$DIST_DIR/owly-aarch64-musl" "$DIST_DIR/$APK_NAME"

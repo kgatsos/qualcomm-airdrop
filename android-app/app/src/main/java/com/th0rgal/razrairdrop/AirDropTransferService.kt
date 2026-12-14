@@ -260,10 +260,15 @@ class AirDropTransferService : Service() {
     // ── Notification helpers ──────────────────────────────────────────────────
 
     private fun startFg(notif: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(AirDropIsland.NOTIF_SEND, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(AirDropIsland.NOTIF_SEND, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(AirDropIsland.NOTIF_SEND, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(AirDropIsland.NOTIF_SEND, notif)
+            }
+        } catch (e: SecurityException) {
+            android.util.Log.w("AirDropTransferService", "connectedDevice FGS rejected; falling back to notification", e)
+            runCatching { startForeground(AirDropIsland.NOTIF_SEND, notif) }
         }
     }
 }

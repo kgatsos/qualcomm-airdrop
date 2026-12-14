@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Supervisor & event daemon for Xiaomi 15 (dada) Native AirDrop.
+# Supervisor & event daemon for Xiaomi SM8750 Native AirDrop.
 # Started in background by the KernelSU/Magisk service.sh (root only).
 #
 # Responsibilities:
@@ -17,9 +17,12 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MODDIR="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)"
+MODID="$(grep '^id=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)"
+[ -n "$MODID" ] || MODID="xiaomi15-airdrop"
 CTL="${CTL:-$SCRIPT_DIR/airdropctl}"
 RUN_DIR="${RUN_DIR:-/data/local/tmp/awdl}"
-CFG_DIR="/data/adb/xiaomi15-airdrop"
+CFG_DIR="/data/adb/$MODID"
 PID_FILE="$RUN_DIR/airdropd.pid"
 STATE_FILE="$RUN_DIR/state.json"
 PENDING_FILE="$RUN_DIR/pending.txt"
@@ -302,10 +305,14 @@ check_rx_status() {
       while IFS= read -r _f; do
         [ -n "$_f" ] || continue
         if [ -d "$_f" ]; then
-          for _cf in $(find "$_f" -type f 2>/dev/null); do
+          _dlist="$RUN_DIR/.dsize.$$"
+          find "$_f" -type f 2>/dev/null > "$_dlist"
+          while IFS= read -r _cf; do
+            [ -n "$_cf" ] || continue
             _s="$(num "$(stat -c %s "$_cf" 2>/dev/null)")"
             _bytes=$((_bytes + _s))
-          done
+          done < "$_dlist"
+          rm -f "$_dlist"
         else
           _s="$(num "$(stat -c %s "$_f" 2>/dev/null)")"
           _bytes=$((_bytes + _s))

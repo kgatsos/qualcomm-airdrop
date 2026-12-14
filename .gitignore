@@ -1,6 +1,7 @@
 stock-artifacts/deps/
 stock-artifacts/qca_cld3_peach_v2.ko
 stock-artifacts/dada/stock_qca_cld3_peach_v2.ko
+stock-artifacts/*/stock_*.ko
 dist/
 *.log
 *.pcap

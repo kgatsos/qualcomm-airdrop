@@ -1,82 +1,13 @@
 diff --git a/crates/owly-airdrop/src/driver/receiver.rs b/crates/owly-airdrop/src/driver/receiver.rs
-index e0a80be..dfd1c3f 100644
+index 43cb4cb..dfd1c3f 100644
 --- a/crates/owly-airdrop/src/driver/receiver.rs
 +++ b/crates/owly-airdrop/src/driver/receiver.rs
-@@ -27,9 +27,12 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
- /// Most connections from one address at a time.
- const MAX_PER_PEER: usize = 4;
- /// An upload must bring at least this much in every `RATE_WINDOW`, about
--/// 1 KiB/s, or it's ended: a trickle would otherwise hold it open for good.
--const MIN_UPLOAD_BYTES: u64 = 32 << 10;
--const RATE_WINDOW: Duration = Duration::from_secs(30);
-+/// 34 B/s, or it's ended: a trickle would otherwise hold it open for good.
-+/// Relaxed from 32 KiB / 30 s → 4 KiB / 120 s so that AWDL Ch-44 slot
-+/// gaps (up to ~90 s of near-zero throughput on a congested channel) never
-+/// abort a valid 256 KB–50 MB transfer with BrokenPipeError (UP-PERF-1).
-+const MIN_UPLOAD_BYTES: u64 = 4 << 10;
-+const RATE_WINDOW: Duration = Duration::from_secs(120);
- 
- #[derive(Debug, Clone)]
- pub struct Options {
-@@ -40,6 +43,12 @@ pub struct Options {
-     /// A connection with no traffic for this long, and no prompt up, is
-     /// closed.
-     pub idle_timeout: Duration,
-+    /// Idle timeout after `/Ask` is accepted while the sender prepares `/Upload`.
-+    pub post_accept_timeout: Option<Duration>,
-+    /// Idle timeout between packets while `/Upload` is active.
-+    pub upload_idle_timeout: Option<Duration>,
-+    /// Emit `UploadStarted` and `Progress` events for live UI progress bars.
-+    pub report_progress: bool,
- }
- 
- impl Options {
-@@ -49,6 +58,9 @@ impl Options {
-             destination,
-             max_connections: 16,
-             idle_timeout: Duration::from_secs(60),
-+            post_accept_timeout: None,
-+            upload_idle_timeout: None,
-+            report_progress: false,
-         }
-     }
- }
-@@ -84,6 +96,15 @@ pub enum ReceiverEvent {
-     Withdrawn {
-         id: u64,
-     },
-+    UploadStarted {
-+        id: u64,
-+        total_bytes: Option<u64>,
-+    },
-+    Progress {
-+        id: u64,
-+        bytes_received: u64,
-+        total_bytes: Option<u64>,
-+    },
-     Urls {
-         id: u64,
-         urls: Vec<String>,
-@@ -297,6 +318,14 @@ impl Task {
-         let mut eof = false;
-         // Upload bytes in the current rate window, and when it ends.
-         let mut window = (0u64, Instant::now() + RATE_WINDOW);
-+        let mut accepted_waiting_upload = false;
-+        let mut offered_file_count: usize = 0;
-+        let mut ask_total_bytes: Option<u64> = None;
-+        let mut upload_content_len: Option<u64> = None;
-+        let mut cpio_single_total: Option<u64> = None;
-+        let mut uncompressed_written: u64 = 0;
-+        let mut compressed_received: u64 = 0;
-+        let mut last_progress_emit: Option<Instant> = None;
-         loop {
-             while let Some(event) = conn.poll() {
-                 match event {
-@@ -334,6 +363,31 @@ impl Task {
-                                  receiver without SUPPORTS_URL (MDNS-5)"
+@@ -364,13 +364,18 @@ impl Task {
                              );
                          }
-+                        offered_file_count = match &ask.offer {
+                         offered_file_count = match &ask.offer {
+-                            Offer::Files(files) => files.len(),
+-                            Offer::Urls(_) => 0,
 +                            Offer::Files(files)
 +                                if files.len() == 1 && !files[0].is_directory =>
 +                            {
@@ -84,186 +15,15 @@ index e0a80be..dfd1c3f 100644
 +                            }
 +                            Offer::Files(files) if !files.is_empty() => files.len().max(2),
 +                            _ => 0,
-+                        };
-+                        ask_total_bytes = match &ask.offer {
-+                            Offer::Files(files)
-+                                if !files.is_empty()
+                         };
+                         ask_total_bytes = match &ask.offer {
+                             Offer::Files(files)
+                                 if !files.is_empty()
+-                                    && files.iter().all(|f| f.is_directory || f.size.unwrap_or(0) > 0) =>
 +                                    && files.iter().all(|f| !f.is_directory && f.size.unwrap_or(0) > 0) =>
-+                            {
-+                                let sum: u64 = files.iter().filter_map(|f| f.size).sum();
-+                                (sum > 0).then_some(sum)
-+                            }
-+                            _ => None,
-+                        };
-+                        accepted_waiting_upload = false;
-+                        upload_content_len = None;
-+                        cpio_single_total = None;
-+                        uncompressed_written = 0;
-+                        compressed_received = 0;
-+                        last_progress_emit = None;
-                         id = self.ids.fetch_add(1, Ordering::Relaxed);
-                         held.update(|s| s.busy = true);
-                         let (reply, rx) = oneshot::channel();
-@@ -350,6 +404,7 @@ impl Task {
-                     }
-                     Event::AskWithdrawn => {
-                         answer = None;
-+                        accepted_waiting_upload = false;
-                         held.update(|s| s.busy = false);
-                         let _ = self.events.try_send(ReceiverEvent::Withdrawn { id });
-                     }
-@@ -359,9 +414,21 @@ impl Task {
-                     Event::UploadStarted => match Staging::new(&self.options.destination).await {
-                         Ok(s) => {
-                             staging = Some(s);
-+                            accepted_waiting_upload = false;
-+                            upload_content_len = conn.upload_content_length();
-+                            let up_idle = self.options.upload_idle_timeout.unwrap_or(idle_timeout);
-+                            idle = Instant::now() + up_idle;
-                             window = (0, Instant::now() + RATE_WINDOW);
-+                            if self.options.report_progress {
-+                                let _ = self.events.try_send(ReceiverEvent::UploadStarted {
-+                                    id,
-+                                    total_bytes: ask_total_bytes.or(upload_content_len),
-+                                });
-+                            }
-+                        }
-+                        Err(e) => {
-+                            return self.fail(&mut tls, id, e).await;
-                         }
--                        Err(e) => return self.fail(&mut tls, id, e).await,
-                     },
-                     Event::CreateDir(path) => {
-                         if let Err(e) = staging.as_mut().unwrap().create_dir(&path).await {
-@@ -372,11 +439,38 @@ impl Task {
-                         if let Err(e) = staging.as_mut().unwrap().create_file(&path).await {
-                             return self.fail(&mut tls, id, e).await;
-                         }
-+                        if ask_total_bytes.is_none()
-+                            && offered_file_count == 1
-+                            && cpio_single_total.is_none()
-+                            && let Some(sz) = conn.current_entry_size()
-+                        {
-+                            cpio_single_total = Some(sz);
-+                        }
-                     }
-                     Event::Data(data) => {
-                         if let Err(e) = staging.as_mut().unwrap().write(&data).await {
-                             return self.fail(&mut tls, id, e).await;
-                         }
-+                        uncompressed_written += data.len() as u64;
-+                        if self.options.report_progress
-+                            && last_progress_emit
-+                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(200))
-+                        {
-+                            let (bytes_received, total_bytes) =
-+                                if let Some(t) = ask_total_bytes.or(cpio_single_total) {
-+                                    (uncompressed_written, Some(t))
-+                                } else if let Some(t) = upload_content_len {
-+                                    (compressed_received, Some(t))
-+                                } else {
-+                                    (uncompressed_written, None)
-+                                };
-+                            last_progress_emit = Some(Instant::now());
-+                            let _ = self.events.try_send(ReceiverEvent::Progress {
-+                                id,
-+                                bytes_received,
-+                                total_bytes,
-+                            });
-+                        }
-                     }
-                     Event::EndFile => {
-                         if let Err(e) = staging.as_mut().unwrap().end_file().await {
-@@ -384,6 +478,7 @@ impl Task {
-                         }
-                     }
-                     Event::UploadComplete => {
-+                        accepted_waiting_upload = false;
-                         held.update(|s| s.busy = false);
-                         let result = staging.take().unwrap().finish().await;
-                         conn.finish_upload(result.as_ref().map(|_| ()).map_err(|e| e.to_string()));
-@@ -399,6 +494,7 @@ impl Task {
-                     Event::UploadFailed(reason) => {
-                         // Dropping staging removes it and everything in it.
-                         staging = None;
-+                        accepted_waiting_upload = false;
-                         held.update(|s| s.busy = false);
-                         let _ = self.events.send(ReceiverEvent::Failed { id, reason }).await;
-                     }
-@@ -415,6 +511,11 @@ impl Task {
-                         Ok(0) => {
-                             tracing::debug!(peer = %self.peer, "<- end of stream");
-                             eof = true;
-+                            if accepted_waiting_upload && staging.is_none() {
-+                                accepted_waiting_upload = false;
-+                                held.update(|s| s.busy = false);
-+                                let _ = self.events.try_send(ReceiverEvent::Withdrawn { id });
-+                            }
-                             conn.receive_eof();
-                         }
-                         Ok(n) => {
-@@ -422,8 +523,16 @@ impl Task {
-                                 tracing::debug!(peer = %self.peer, "<- {}", first_line(&buf[..n]));
-                             }
-                             let now = Instant::now();
--                            idle = now + idle_timeout;
-+                            let active_idle = if staging.is_some() {
-+                                self.options.upload_idle_timeout.unwrap_or(idle_timeout)
-+                            } else if accepted_waiting_upload {
-+                                self.options.post_accept_timeout.unwrap_or(idle_timeout)
-+                            } else {
-+                                idle_timeout
-+                            };
-+                            idle = now + active_idle;
-                             if staging.is_some() {
-+                                compressed_received += n as u64;
-                                 window.0 += n as u64;
-                                 if now >= window.1 {
-                                     if window.0 < MIN_UPLOAD_BYTES {
-@@ -440,8 +549,7 @@ impl Task {
-                         Err(e) => {
-                             if prompting {
-                                 let _ = self.events.try_send(ReceiverEvent::Withdrawn { id });
--                            }
--                            if staging.is_some() {
-+                            } else if accepted_waiting_upload || staging.is_some() {
-                                 let _ = self.events.send(ReceiverEvent::Failed { id, reason: e.to_string() }).await;
-                             }
-                             return Err(e);
-@@ -457,6 +565,12 @@ impl Task {
-                     conn.timeout();
-                 }
-                 () = sleep_until(idle), if !prompting && timer.is_none() => {
-+                    if accepted_waiting_upload || staging.is_some() {
-+                        let _ = self.events.send(ReceiverEvent::Failed {
-+                            id,
-+                            reason: "timed out waiting for sender".into(),
-+                        }).await;
-+                    }
-                     return Err(io::ErrorKind::TimedOut.into());
-                 }
-                 reply = async { answer.as_mut().unwrap().await }, if prompting => {
-@@ -465,11 +579,18 @@ impl Task {
-                     let reply = reply.unwrap_or(Answer::Decline);
-                     if reply == Answer::Decline {
-                         held.update(|s| s.busy = false);
-+                    } else if offered_file_count > 0 {
-+                        accepted_waiting_upload = true;
-                     }
-                     conn.answer(reply);
-                     // The prompt's time doesn't count: the sender gets the
--                    // whole idle time for its `/Upload`.
--                    idle = Instant::now() + idle_timeout;
-+                    // whole post-accept time for its `/Upload` (including video preparation).
-+                    let next_idle = if accepted_waiting_upload {
-+                        self.options.post_accept_timeout.unwrap_or(idle_timeout)
-+                    } else {
-+                        idle_timeout
-+                    };
-+                    idle = Instant::now() + next_idle;
-                 }
-             }
-         }
+                             {
+                                 let sum: u64 = files.iter().filter_map(|f| f.size).sum();
+                                 (sum > 0).then_some(sum)
 diff --git a/crates/owly-airdrop/src/proto/archive/extract.rs b/crates/owly-airdrop/src/proto/archive/extract.rs
 index 7069b4a..a06d5bc 100644
 --- a/crates/owly-airdrop/src/proto/archive/extract.rs
@@ -473,46 +233,10 @@ index 6c5ffcd..eecccf2 100644
              &mut d,
              "ReceiverComputerName",
 diff --git a/crates/owly-airdrop/src/proto/receiver.rs b/crates/owly-airdrop/src/proto/receiver.rs
-index d958b35..869a6cc 100644
+index 0b1116a..869a6cc 100644
 --- a/crates/owly-airdrop/src/proto/receiver.rs
 +++ b/crates/owly-airdrop/src/proto/receiver.rs
-@@ -178,6 +178,7 @@ pub struct Connection {
-     state: State,
-     slots: Slots,
-     events: VecDeque<Event>,
-+    upload_content_length: Option<u64>,
- }
- 
- impl Connection {
-@@ -189,6 +190,7 @@ impl Connection {
-             state: State::Head,
-             slots: Slots::default(),
-             events: VecDeque::new(),
-+            upload_content_length: None,
-         }
-     }
- 
-@@ -196,6 +198,19 @@ impl Connection {
-         matches!(self.state, State::Closed) && self.events.is_empty()
-     }
- 
-+    pub fn upload_content_length(&self) -> Option<u64> {
-+        self.upload_content_length
-+    }
-+
-+    pub fn current_entry_size(&self) -> Option<u64> {
-+        if let State::Upload(up) = &self.state {
-+            let sz = up.unpacker.current_entry_size();
-+            (sz > 0).then_some(sz)
-+        } else {
-+            None
-+        }
-+    }
-+
-     /// Bytes from the peer.
-     pub fn receive(&mut self, data: &[u8]) {
-         if !matches!(self.state, State::Closed) {
-@@ -506,6 +521,7 @@ impl Connection {
+@@ -521,6 +521,7 @@ impl Connection {
          // Everyone mode: every sender may see this receiver (ID-4).
          let response = DiscoverResponse {
              status_code: Some(STATUS_EVERYONE),
@@ -520,7 +244,7 @@ index d958b35..869a6cc 100644
              receiver_computer_name: Some(self.config.computer_name.clone()),
              receiver_model_name: Some(self.config.model_name.clone()),
              receiver_media_capabilities: Some(self.config.media_capabilities.clone()),
-@@ -539,9 +555,7 @@ impl Connection {
+@@ -554,9 +555,7 @@ impl Connection {
                      return true;
                  };
                  name != path
@@ -531,26 +255,7 @@ index d958b35..869a6cc 100644
              })
          {
              self.fail(400);
-@@ -590,6 +604,10 @@ impl Connection {
-                 is_directory: f.is_directory,
-             })
-             .collect();
-+        let upload_content_length = match head.body {
-+            http::BodyKind::Length(n) if n > 0 => Some(n),
-+            _ => None,
-+        };
-         let config = self.config.clone();
-         let limits = &config.limits;
-         let decoder = match BodyDecoder::new(head.body, limits.max_upload_body, &limits.http) {
-@@ -603,6 +621,7 @@ impl Connection {
-                 return;
-             }
-         };
-+        self.upload_content_length = upload_content_length;
-         self.slots.upload = true;
-         // UP-3.
-         if head.expect_continue {
-@@ -801,7 +820,8 @@ mod tests {
+@@ -821,7 +820,8 @@ mod tests {
              ("./folder/../photo.jpg", false),
              ("./folder/deeper/photo.jpg", false),
              ("./folder/other.jpg", false),
@@ -560,7 +265,7 @@ index d958b35..869a6cc 100644
          ] {
              let mut connection = Connection::new(Arc::new(Config::new("Receiver")));
              connection.ask(&offered(&[("photo.jpg", path, directory)]));
-@@ -814,4 +834,18 @@ mod tests {
+@@ -834,4 +834,18 @@ mod tests {
              );
          }
      }
@@ -610,3 +315,26 @@ index d2f990c..2b3dfc5 100644
 +        assert_eq!(uti("Vacation", true), "public.folder");
 +    }
  }
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+index 9ee19a6..e122e88 100644
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -207,7 +207,7 @@ pub struct ReceiveArgs {
+     reannounce: u64,
+     /// The TXT flags to announce (MDNS-4), decimal or 0x-prefixed hex,
+     /// to compare what Apple senders do with each (MDNS-5).
+-    #[arg(long, default_value = "0x089", value_parser = parse_flags)]
++    #[arg(long, default_value = "0x3f9", value_parser = parse_flags)]
+     flags: u32,
+ }
+ 
+@@ -990,7 +990,8 @@ async fn run_receiver(
+         .join("owly");
+     let identity = Identity::load_or_generate(&state)?;
+     let mut config = Config::new(name.clone());
+-    config.model_name = "Linux".into();
++    config.model_name = "iPhone16,1".into();
++    config.media_capabilities = br#"{"Version":3,"Codecs":{"CodecSupport":{"VTCodecSupportDict":{"hvc1":{"VTIsHDRAllowedOnDevice":true,"VTPerProfileSupport":{"1":{"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":180},"2":{"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":180},"4":{"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":180}},"VTSupportedProfiles":[1,2,4]}},"VTIsHDRAllowedOnDevice":true},"hvc1":{"Profiles":{"VTIsHDRAllowedOnDevice":true,"VTPerProfileSupport":{"1":{"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":180},"2":{"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":180}},"VTSupportedProfiles":[1,2,4]}}},"ContainerFormats":{"public.heif-standard":{"HeifSubtypes":["public.avci","public.avif","public.heic","public.heics","public.heif"]}},"SupportsAdjustmentBaseResources":true,"Vendor":{"com.apple":{"AssetBundleFormatVersion":"1","LivePhotoFormatVersion":"1","OSVersion":[17,5,0]}}}"#.to_vec();
+     config.ask_timeout = Duration::from_secs(30);
+     let mut opts = Options::new(config, dir);
+     opts.post_accept_timeout = Some(Duration::from_secs(300));

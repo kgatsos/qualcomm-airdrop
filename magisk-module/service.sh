@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Xiaomi 15 (dada) Native AirDrop - KernelSU / Magisk late_start service (hardened)
+# Xiaomi SM8750 Native AirDrop - KernelSU / Magisk late_start service (hardened)
 # Strictly RAM-only: never modifies /vendor, /vendor_dlkm, or /boot.
 #
 # By default this does NOT touch the Wi-Fi driver at boot. The patched driver is
@@ -7,8 +7,10 @@
 # explicitly enable LOAD_AT_BOOT=1 or AUTO_START=1.
 
 MODDIR="${0%/*}"
+MODID="$(grep '^id=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)"
+[ -n "$MODID" ] || MODID="xiaomi15-airdrop"
 RUN_DIR="/data/local/tmp/awdl"
-CFG_DIR="/data/adb/xiaomi15-airdrop"
+CFG_DIR="/data/adb/$MODID"
 LOG="$RUN_DIR/service.log"
 CTL="$MODDIR/bin/airdropctl"
 
@@ -46,15 +48,19 @@ if [ "$GUARD_TRIPPED" = "1" ]; then
 fi
 
 # 1b. Install bundled companion APK once if not yet installed
-if [ -f "$MODDIR/xiaomi15-airdrop.apk" ] && [ ! -f "$CFG_DIR/.apk_installed" ]; then
-  log "Installing/updating bundled xiaomi15-airdrop.apk"
-  out="$(pm install -r "$MODDIR/xiaomi15-airdrop.apk" 2>&1)"
+APK_FILE=""
+for cand in "$MODDIR"/*.apk; do
+  [ -f "$cand" ] && { APK_FILE="$cand"; break; }
+done
+if [ -n "$APK_FILE" ] && [ ! -f "$CFG_DIR/.apk_installed" ]; then
+  log "Installing/updating bundled $(basename "$APK_FILE")"
+  out="$(pm install -r "$APK_FILE" 2>&1)"
   echo "$out" >> "$LOG"
   case "$out" in
     *Success*) touch "$CFG_DIR/.apk_installed" ;;
     *UPDATE_INCOMPATIBLE*|*signatures*)
       pm uninstall com.th0rgal.razrairdrop >> "$LOG" 2>&1
-      pm install "$MODDIR/xiaomi15-airdrop.apk" 2>&1 | grep -q Success && touch "$CFG_DIR/.apk_installed"
+      pm install "$APK_FILE" 2>&1 | grep -q Success && touch "$CFG_DIR/.apk_installed"
       ;;
   esac
 fi

@@ -17,13 +17,24 @@ if command -v readlink >/dev/null 2>&1; then
 fi
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd)"
 MODDIR="$(cd "${SCRIPT_DIR:-.}/.." 2>/dev/null && pwd)"
-if [ ! -f "$MODDIR/module.prop" ] && [ -f "/data/adb/modules/xiaomi15-airdrop/module.prop" ]; then
-  MODDIR="/data/adb/modules/xiaomi15-airdrop"
+if [ ! -f "$MODDIR/module.prop" ]; then
+  for _cand_mod in \
+    /data/adb/modules/xiaomi15u-airdrop \
+    /data/adb/modules/xiaomi15-airdrop \
+    /data/adb/modules_update/xiaomi15u-airdrop \
+    /data/adb/modules_update/xiaomi15-airdrop; do
+    if [ -f "$_cand_mod/module.prop" ]; then
+      MODDIR="$_cand_mod"
+      break
+    fi
+  done
 fi
+MODID="$(grep '^id=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)"
+[ -n "$MODID" ] || MODID="xiaomi15-airdrop"
 
 print_help() {
   cat <<'EOF'
-airdropctl — Xiaomi 15 (dada) Native AirDrop CLI (root)
+airdropctl — Xiaomi SM8750 Native AirDrop CLI (root)
 
 Usage:
   airdropctl status                  Print live JSON status
@@ -78,7 +89,7 @@ if [ "$(id -u 2>/dev/null || echo 1)" -ne 0 ]; then
 fi
 
 RUN_DIR="/data/local/tmp/awdl"
-CFG_DIR="/data/adb/xiaomi15-airdrop"
+CFG_DIR="/data/adb/$MODID"
 if [ ! -d /data/adb ] || ! mkdir -p "$CFG_DIR" 2>/dev/null; then
   CFG_DIR="$RUN_DIR/config"
   mkdir -p "$CFG_DIR"
@@ -86,8 +97,21 @@ fi
 mkdir -p "$RUN_DIR" "$CFG_DIR/home" "$CFG_DIR/state"
 chmod 0700 "$RUN_DIR" 2>/dev/null || true
 chmod 0700 "$CFG_DIR" 2>/dev/null || true
-if [ ! -f "$CFG_DIR/config.env" ] && [ -f /data/adb/razr-airdrop/config.env ]; then
-  cp /data/adb/razr-airdrop/config.env "$CFG_DIR/config.env" 2>/dev/null || true
+if [ ! -f "$CFG_DIR/config.env" ]; then
+  for _old_cfg in /data/adb/xiaomi15-airdrop/config.env /data/adb/razr-airdrop/config.env; do
+    if [ -f "$_old_cfg" ]; then
+      cp "$_old_cfg" "$CFG_DIR/config.env" 2>/dev/null || true
+      # Always start safe after migration and fix stale default device name.
+      sed -i \
+        -e "s/^AUTO_START=.*/AUTO_START='0'/" \
+        -e "s/^LOAD_AT_BOOT=.*/LOAD_AT_BOOT='0'/" \
+        "$CFG_DIR/config.env" 2>/dev/null || true
+      if [ "$(getprop ro.product.device 2>/dev/null)" = "xuanyuan" ]; then
+        sed -i "s/^DEVICE_NAME='Xiaomi 15'$/DEVICE_NAME='Xiaomi 15 Ultra'/" "$CFG_DIR/config.env" 2>/dev/null || true
+      fi
+      break
+    fi
+  done
 fi
 
 CFG_FILE="$CFG_DIR/config.env"
@@ -104,15 +128,38 @@ KO_PATH="$MODDIR/qca_cld3_peach_v2-awdl.ko"
 OWLY_BIN="$MODDIR/bin/owly"
 DAEMON_BIN="$MODDIR/bin/airdropd"
 
-# Stock driver this build was ABI-verified against (xiaomi.eu OS3.0.307.0.WOCCNXM).
-STOCK_KO="/vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko"
-STOCK_KO_SHA256="592a1169bbfd6103b40e0887a5786748b386b46ac03f929bd861cf3eab73f325"
+# Stock driver ABI reference: loaded from $MODDIR/device.prop when packaged,
+# with built-in defaults by ro.product.device.
+TARGET_DEVICE="$(getprop ro.product.device 2>/dev/null)"
+case "$TARGET_DEVICE" in
+  xuanyuan)
+    TARGET_MARKETNAME="Xiaomi 15 Ultra"
+    TARGET_ROM="OS3.0.304.0.WOAEUXM"
+    TARGET_KVER="6.6.118-android15-8-ge56cf6b09cca-ab15511674-4k"
+    TARGET_KVER_PREFIX="6.6.118"
+    STOCK_KO="/vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko"
+    STOCK_KO_SHA256="5445fa662377377327d2f89efdbc53904ef814c45e6025fe1d4d5d7d2139f6cb"
+    ;;
+  *)
+    TARGET_DEVICE="dada"
+    TARGET_MARKETNAME="Xiaomi 15"
+    TARGET_ROM="OS3.0.307.0.WOCCNXM"
+    TARGET_KVER="6.6.118-android15-8-gc44b714366cc-abogki519650608-4k"
+    TARGET_KVER_PREFIX="6.6.118"
+    STOCK_KO="/vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko"
+    STOCK_KO_SHA256="592a1169bbfd6103b40e0887a5786748b386b46ac03f929bd861cf3eab73f325"
+    ;;
+esac
+if [ -f "$MODDIR/device.prop" ]; then
+  # shellcheck disable=SC1090
+  . "$MODDIR/device.prop"
+fi
 REQUIRED_MODS="cfg80211 cnss_prealloc qcom_iommu_util ipam sched_walt qcom_va_minidump cnss_nl cnss_utils cnss2 rproc_qcom_common qmi_helpers"
 LOAD_MARKER="$CFG_DIR/.load_pending"
 LOAD_LOG="$RUN_DIR/load.log"
 
 # Defaults
-DEVICE_NAME="Xiaomi 15"
+DEVICE_NAME="$TARGET_MARKETNAME"
 DOWNLOAD_DIR="/sdcard/Download/AirDrop"
 RECEIVE_MODE="off"
 PREFERRED_MODE="ask"
@@ -278,11 +325,19 @@ expected_ko_sha() {
 # All checks run BEFORE the stock driver is touched. Any failure = nothing changes.
 preflight() {
   dev="$(getprop ro.product.device 2>/dev/null)"
-  if [ "$dev" != "dada" ]; then
-    set_error "Wrong device '$dev' (this build is only for Xiaomi 15 / dada)"; return 1
+  if [ "$dev" != "$TARGET_DEVICE" ]; then
+    set_error "Wrong device '$dev' (this build is only for $TARGET_MARKETNAME / $TARGET_DEVICE)"; return 1
   fi
-  if ! grep -q '^Linux version 6\.6\.118' /proc/version 2>/dev/null; then
-    set_error "Kernel is not 6.6.118 ($(cut -d' ' -f3 /proc/version 2>/dev/null))"; return 1
+  kver="$(cut -d' ' -f3 /proc/version 2>/dev/null)"
+  if [ -n "${TARGET_KVER:-}" ]; then
+    if [ "$kver" != "$TARGET_KVER" ]; then
+      set_error "Kernel vermagic mismatch: need '$TARGET_KVER' (found '$kver')"; return 1
+    fi
+  else
+    case "$kver" in
+      ${TARGET_KVER_PREFIX}*) ;;
+      *) set_error "Kernel is not $TARGET_KVER_PREFIX ($kver)"; return 1 ;;
+    esac
   fi
   if [ ! -f "$KO_PATH" ]; then
     set_error "Missing $KO_PATH"; return 1
@@ -296,7 +351,7 @@ preflight() {
     set_error "Stock driver $STOCK_KO not found"; return 1
   fi
   if [ "$(sha256_of "$STOCK_KO")" != "$STOCK_KO_SHA256" ]; then
-    set_error "Stock Wi-Fi driver differs from OS3.0.307.0 (ROM updated?). Refusing to swap drivers."; return 1
+    set_error "Stock Wi-Fi driver differs from $TARGET_ROM (ROM updated?). Refusing to swap drivers."; return 1
   fi
   for m in $REQUIRED_MODS; do
     if [ ! -d "/sys/module/$m" ]; then
@@ -486,7 +541,7 @@ cmd_test_stock_cycle() {
   sleep 2
   wifi_on
   if wait_wlan0 40; then
-    clear_marker_later
+    rm -f "$LOAD_MARKER"
     echo "RESULT: OK - stock driver unload/reload works on this phone."
   else
     rm -f "$LOAD_MARKER"
@@ -853,6 +908,14 @@ cmd_ensure_radio() {
   write_state
 }
 
+maybe_restore_stock_on_off() {
+  if [ "${RESTORE_ON_OFF:-0}" = "1" ] && [ "${SKIP_AUTO_RESTORE:-0}" != "1" ] &&
+     [ "$RECEIVE_MODE" = "off" ] && is_driver_loaded &&
+     ! read_pid "$RUN_DIR/send.pid" >/dev/null && ! read_pid "$RUN_DIR/receive.pid" >/dev/null; then
+    SKIP_STOP_BEFORE_UNLOAD=1 cmd_unload >/dev/null 2>&1 || true
+  fi
+}
+
 cmd_release_radio() {
   if [ -f "$EPHEMERAL_FLAG" ] && [ "$RECEIVE_MODE" = "off" ]; then
     rm -f "$EPHEMERAL_FLAG"
@@ -863,9 +926,11 @@ cmd_release_radio() {
     rm -f "$PEERS_FILE"
     if ! read_pid "$RUN_DIR/send.pid" >/dev/null && ! read_pid "$RUN_DIR/receive.pid" >/dev/null; then
       sleep 0.3 2>/dev/null || true
+      maybe_restore_stock_on_off
       stop_daemon
     fi
     write_state
+    notify_app_state
   fi
 }
 
@@ -929,8 +994,10 @@ cmd_browse() {
     echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
     rm -f "$PEERS_FILE"
     sleep 0.3 2>/dev/null || true
+    maybe_restore_stock_on_off
     stop_daemon
     write_state
+    notify_app_state
   fi
 }
 
@@ -1035,8 +1102,10 @@ cmd_send() {
     echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
     rm -f "$PEERS_FILE"
     sleep 0.3 2>/dev/null || true
+    maybe_restore_stock_on_off
     stop_daemon
     write_state
+    notify_app_state
   fi
 
   if [ "$was_cancelled" = "1" ]; then

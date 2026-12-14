@@ -363,7 +363,7 @@ private fun AirDropSettingsScreen(
                             Text(
                                 text = when {
                                     !state.rootAvailable -> "Grant su permission in Magisk / KernelSU"
-                                    !state.moduleInstalled -> "Flash xiaomi15-dada-airdrop-magisk zip and reboot"
+                                    !state.moduleInstalled -> "Flash the AirDrop Magisk / KernelSU zip and reboot"
                                     state.discoverable -> "${state.deviceName} · ${state.mode.label}"
                                     else -> "AWDL radio idle · Wi-Fi unaffected"
                                 },

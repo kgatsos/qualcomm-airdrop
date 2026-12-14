@@ -2,6 +2,7 @@ package com.th0rgal.razrairdrop
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.service.quicksettings.TileService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,7 +81,7 @@ data class AirDropState(
     val discoverable: Boolean = false,
     val mode: ReceiveMode = ReceiveMode.OFF,
     val preferredMode: ReceiveMode = ReceiveMode.ASK,
-    val deviceName: String = "Xiaomi 15",
+    val deviceName: String = AirDropController.defaultDeviceName(),
     val downloadDir: String = "/sdcard/Download/AirDrop",
     val channel: Int = 6,
     val freq: Int = 2437,
@@ -100,8 +101,17 @@ data class SendResult(
 )
 
 object AirDropController {
+    fun defaultDeviceName(): String = when (Build.DEVICE.lowercase()) {
+        "xuanyuan" -> "Xiaomi 15 Ultra"
+        "dada" -> "Xiaomi 15"
+        else -> Build.MODEL.ifBlank { "Xiaomi 15" }
+    }
+
     private val CTL_CANDIDATES = listOf(
+        "/data/adb/modules/xiaomi15u-airdrop/bin/airdropctl",
         "/data/adb/modules/xiaomi15-airdrop/bin/airdropctl",
+        "/data/adb/modules_update/xiaomi15u-airdrop/bin/airdropctl",
+        "/data/adb/modules_update/xiaomi15-airdrop/bin/airdropctl",
         "/data/adb/modules/razr-airdrop/bin/airdropctl",
         "/data/local/tmp/awdl/airdropctl",
     )
@@ -249,7 +259,7 @@ object AirDropController {
     ): AirDropState {
         val cmd = buildString {
             append("set-config")
-            append(" --name ").append(shellQuote(deviceName.trim().ifBlank { "Xiaomi 15" }))
+            append(" --name ").append(shellQuote(deviceName.trim().ifBlank { defaultDeviceName() }))
             append(" --dir ").append(shellQuote(downloadDir.trim().ifBlank { "/sdcard/Download/AirDrop" }))
             append(" --channel ").append(channel)
             append(" --speed ").append(shellQuote(speedProfile))
@@ -274,7 +284,7 @@ object AirDropController {
     suspend fun browse(seconds: Int = 5): Pair<List<AirDropPeer>, String?> {
         val res = runCtl("browse $seconds", timeoutMs = (seconds + 15) * 1000L)
         if (res.exitCode == 127) {
-            return emptyList<AirDropPeer>() to "Magisk module xiaomi15-airdrop is not installed."
+            return emptyList<AirDropPeer>() to "Magisk / KernelSU AirDrop module is not installed."
         }
         if (res.exitCode == -1) {
             return emptyList<AirDropPeer>() to "Root (su) is unavailable."
@@ -446,7 +456,7 @@ object AirDropController {
             return AirDropState(
                 moduleInstalled = false,
                 rootAvailable = true,
-                lastError = "Flash xiaomi15-dada-airdrop-magisk zip in Magisk / KernelSU and reboot.",
+                lastError = "Flash the AirDrop Magisk / KernelSU zip and reboot.",
             )
         }
         val jsonLine = extractJsonLine(res.stdout)
@@ -513,7 +523,7 @@ object AirDropController {
             discoverable = obj.optBoolean("discoverable", false),
             mode = ReceiveMode.fromWire(obj.optString("mode", "off")),
             preferredMode = ReceiveMode.fromWire(obj.optString("preferred_mode", "ask")),
-            deviceName = obj.optString("device_name", "Xiaomi 15"),
+            deviceName = obj.optString("device_name", defaultDeviceName()),
             downloadDir = obj.optString("download_dir", "/sdcard/Download/AirDrop"),
             channel = obj.optInt("channel", 6),
             freq = obj.optInt("freq", 2437),

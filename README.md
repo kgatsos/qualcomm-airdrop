@@ -1,8 +1,8 @@
-# qualcomm-airdrop (Xiaomi 15 `dada` Port)
+# qualcomm-airdrop (Xiaomi 15 `dada` & Xiaomi 15 Ultra `xuanyuan` Port)
 
 **Native Apple AirDrop (AWDL) on rooted Qualcomm Android phones — stock Wi-Fi firmware, zero `/boot` or `/vendor` modifications, SELinux Enforcing, regular Wi-Fi stays connected.**
 
-This fork extends [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop) with a hardened **Xiaomi 15 (`dada`)** port featuring **HyperOS Super Island**, **bidirectional Apple Live Photo ↔ Xiaomi Motion Photo conversion (with audio)**, **Transfer History**, and **Mi Share-style transfer cancellation**.
+This fork extends [`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonline/qualcomm-airdrop) (and upstream [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop)) with support for **Xiaomi 15 Ultra (`xuanyuan`)** alongside **Xiaomi 15 (`dada`)**, featuring **HyperOS Super Island**, **bidirectional Apple Live Photo ↔ Xiaomi Motion Photo conversion (with audio)**, **Transfer History**, and **Mi Share-style transfer cancellation**.
 
 ![iPhone discovering Xiaomi 15 over native AirDrop](docs/assets/xiaomi15-airdrop-demo.jpg)
 
@@ -12,7 +12,8 @@ This fork extends [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualco
 
 | Device | SoC / Wi-Fi Chip | OS / Kernel | Status | Notes |
 |---|---|---|---|---|
-| **Xiaomi 15** (`dada`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 3 (`xiaomi.eu OS3.0.307.0.WOCCNXM`, `6.6.118`) | ✅ Working | [Prebuilt v1.9.1 release](../../releases) — HyperOS Super Island, Live↔Motion Photos, Cancel |
+| **Xiaomi 15 Ultra** (`xuanyuan`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 3 (`OS3.0.304.0.WOAEUXM`, `6.6.118`) | 🧪 Ported (Gate 0–2 + module verified; Apple E2E pending) | Built via `build_xuanyuan_ko.sh` + `build_xuanyuan_userspace.sh` + `package_xuanyuan_magisk.sh`; temp-root safe |
+| **Xiaomi 15** (`dada`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 3 (`xiaomi.eu OS3.0.307.0.WOCCNXM`, `6.6.118`) | ✅ Working | [Upstream v1.9.1](https://github.com/DarkXonline/qualcomm-airdrop/releases) — HyperOS Super Island, Live↔Motion Photos, Cancel |
 | **Motorola Razr 60 Ultra** (`leap_geuw`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.114E`) | Android 15 (`6.6.46`) | ✅ Working | Upstream [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop) (`v1.0.0`) |
 | *Your Qualcomm phone* | *WCN6855 / WCN7850 / WCN7851 (`qcacld-3.0`)* | *Android 13–16* | 🧪 Untested | Run Gate 0 below & adapt patches |
 
@@ -77,13 +78,22 @@ Inspect the patches directly:
 
 ---
 
-## Build from Source (Xiaomi 15 `dada`)
+## Build from Source
+
+**Xiaomi 15 Ultra (`xuanyuan` — `OS3.0.304.0.WOAEUXM`, Kernel `6.6.118`):**
+
+```sh
+scripts/build/build_xuanyuan_ko.sh          # builds & ABI-verifies qca_cld3_peach_v2-awdl.ko
+scripts/build/build_xuanyuan_userspace.sh   # patches omdrop-owl (0003..0008), builds static owly & release APK
+scripts/build/package_xuanyuan_magisk.sh    # assembles xiaomi15u-xuanyuan-airdrop-...-magisk.zip
+```
+
+**Xiaomi 15 (`dada` — `xiaomi.eu OS3.0.307.0.WOCCNXM`, Kernel `6.6.118`):**
 
 ```sh
 scripts/build/build_dada_ko.sh          # builds & ABI-verifies qca_cld3_peach_v2-awdl.ko
-scripts/build/build_dada_userspace.sh   # patches omdrop-owl (0003..0008) & builds static aarch64-musl owly
-cd android-app && ./gradlew assembleRelease
-scripts/build/package_dada_magisk.sh    # assembles Magisk/KernelSU zip + SHA256SUMS.txt
+scripts/build/build_dada_userspace.sh   # patches omdrop-owl (0003..0008), builds static owly & release APK
+scripts/build/package_dada_magisk.sh    # assembles Magisk/KernelSU zip
 ```
 
 ### 2-Minute Gate 0 Quickstart (Porting to Another Qualcomm Phone)

@@ -1,4 +1,4 @@
-# SELinux rules for Xiaomi 15 (dada) Native AirDrop (hardened).
+# SELinux rules for Xiaomi SM8750 Native AirDrop (hardened).
 # Applied in RAM by KernelSU / Magisk at boot (zero /vendor or /boot edits).
 #
 # Only the root domain used by KernelSU ("su") is granted anything. The previous
