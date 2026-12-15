@@ -47,6 +47,12 @@ if [ "$GUARD_TRIPPED" = "1" ]; then
   "$CTL" set-config --auto-start 0 --load-at-boot 0 >/dev/null 2>&1 || true
 fi
 
+# 1a. A Fast-mode session was cut short by a reboot: restore Wi-Fi / mobile data.
+if [ -f "$CFG_DIR/fast_state" ]; then
+  log "Fast mode was active at shutdown; restoring Wi-Fi and mobile data"
+  "$CTL" fast-restore >/dev/null 2>&1 || true
+fi
+
 # 1b. Install bundled companion APK once if not yet installed
 APK_FILE=""
 for cand in "$MODDIR"/*.apk; do

@@ -178,6 +178,7 @@ private fun AirDropSettingsScreen(
     var speedInput by remember { mutableStateOf(state.speedProfile) }
     var autoStartInput by remember { mutableStateOf(state.autoStart) }
     var restoreOnOffInput by remember { mutableStateOf(state.restoreOnOff) }
+    var fastModeInput by remember { mutableStateOf(state.fastMode) }
     var convertLivePhotosInput by remember { mutableStateOf(MotionPhotoConverter.isEnabled(context)) }
     var sendLivePhotosInput by remember { mutableStateOf(LivePhotoEncoder.isEnabled(context)) }
     var configDirty by remember { mutableStateOf(false) }
@@ -194,6 +195,7 @@ private fun AirDropSettingsScreen(
             speedInput = s.speedProfile
             autoStartInput = s.autoStart
             restoreOnOffInput = s.restoreOnOff
+            fastModeInput = s.fastMode
         }
     }
 
@@ -372,6 +374,17 @@ private fun AirDropSettingsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (state.discoverable && state.fastState != "off") {
+                                Text(
+                                    text = if (state.fastState == "roaming") {
+                                        "Roaming: Fast mode paused, staying on Wi-Fi (channel 6)"
+                                    } else {
+                                        "Fast mode: Wi-Fi off, mobile data on, channel 149"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.fgMuted,
+                                )
+                            }
                         }
 
                         if (busy) {
@@ -384,6 +397,17 @@ private fun AirDropSettingsScreen(
                     }
 
                     // Telemetry chips
+                    val activeChannel = when {
+                        state.awdlEnabled && state.fastState == "active" -> 149
+                        state.awdlEnabled && state.fastState == "roaming" -> 6
+                        else -> state.channel
+                    }
+                    val activeFreq = when (activeChannel) {
+                        6 -> 2437
+                        44 -> 5220
+                        149 -> 5745
+                        else -> state.freq
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -393,7 +417,7 @@ private fun AirDropSettingsScreen(
                             dotColor = if (state.driverLoaded) palette.green else palette.amber,
                         )
                         StatusChip(
-                            text = "Ch ${state.channel} · ${state.freq} MHz",
+                            text = "Ch $activeChannel · $activeFreq MHz",
                             dotColor = if (state.awdlEnabled) palette.blue else palette.fgSubtle,
                         )
                         StatusChip(
@@ -810,6 +834,30 @@ private fun AirDropSettingsScreen(
                             )
                         }
 
+                        // Fast mode: AWDL alone on ch 149 with mobile data (Wi-Fi off while on)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Fast mode",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.fgStrong,
+                                )
+                                Text(
+                                    text = "While on: Wi-Fi off, mobile data on, channel 149 (~4× faster). Restored when Off. Not used while roaming.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.fgMuted,
+                                )
+                            }
+                            Switch(
+                                checked = fastModeInput,
+                                onCheckedChange = { fastModeInput = it; configDirty = true },
+                            )
+                        }
+
                         // Convert received iPhone Live Photos -> Xiaomi Motion Photos
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -887,6 +935,7 @@ private fun AirDropSettingsScreen(
                                                 speedProfile = speedInput,
                                                 autoStart = autoStartInput,
                                                 restoreOnOff = restoreOnOffInput,
+                                                fastMode = fastModeInput,
                                                 context = context,
                                             ),
                                             syncInputs = false,

@@ -54,6 +54,8 @@ Usage:
       --auto-start <0|1>             Auto-start AirDrop at boot
       --load-at-boot <0|1>           Swap driver at boot
       --restore-on-off <0|1>         Auto-restore stock KO when AirDrop turns Off
+      --fast-mode <0|1>              While on: Wi-Fi off, mobile data on, ch 149 (ch 6 + Wi-Fi when roaming)
+  airdropctl fast-restore            Restore Wi-Fi/mobile data if a Fast Mode session was interrupted
   airdropctl browse [secs]           Scan nearby AirDrop receivers (default 5s)
   airdropctl send [options] [--] <file...> | --url <URL>
       --to <NAME>                    Target device name
@@ -169,6 +171,7 @@ AWDL_MAC="02:17:f2:60:00:02"
 AUTO_START="0"
 LOAD_AT_BOOT="0"
 RESTORE_ON_OFF="0"
+FAST_MODE="0"
 # AWDL data TX tuning (live-switchable):
 #   max        HT MCS7 (65 Mbps) + multi-packet A-MSDU   (default, verified with iPhone)
 #   fast       HT MCS4 (39 Mbps) + multi-packet A-MSDU   (more robust at longer range)
@@ -211,6 +214,7 @@ save_config() {
     printf 'AUTO_START=%s\n' "$(shell_quote "$AUTO_START")"
     printf 'LOAD_AT_BOOT=%s\n' "$(shell_quote "$LOAD_AT_BOOT")"
     printf 'RESTORE_ON_OFF=%s\n' "$(shell_quote "$RESTORE_ON_OFF")"
+    printf 'FAST_MODE=%s\n' "$(shell_quote "$FAST_MODE")"
     printf 'SPEED_PROFILE=%s\n' "$(shell_quote "$SPEED_PROFILE")"
   } > "$tmp"
   mv -f "$tmp" "$CFG_FILE"
@@ -480,21 +484,30 @@ cmd_load() {
 
 cmd_unload() {
   if ! is_driver_loaded; then
+    fast_restore
     echo "Stock Wi-Fi driver already active"
     return 0
   fi
+  _had_fast=0
+  [ -f "$FAST_STATE" ] && _had_fast=1
   _had_wifi=0
-  if [ "$(settings get global wifi_on 2>/dev/null || echo 1)" != "0" ] || [ -d /sys/class/net/wlan0 ]; then
-    _had_wifi=1
+  if [ "$_had_fast" = "0" ]; then
+    if [ "$(settings get global wifi_on 2>/dev/null || echo 1)" != "0" ] || [ -d /sys/class/net/wlan0 ]; then
+      _had_wifi=1
+    fi
   fi
   if [ "${SKIP_STOP_BEFORE_UNLOAD:-0}" != "1" ]; then
-    SKIP_AUTO_RESTORE=1 cmd_stop >/dev/null 2>&1 || true
+    DEFER_FAST_RESTORE=1 SKIP_AUTO_RESTORE=1 cmd_stop >/dev/null 2>&1 || true
   fi
   log_load "=== driver swap: patched -> stock ==="
   wifi_off
   if restore_stock; then
     sleep 2
-    if [ "$_had_wifi" = "1" ]; then
+    if [ "$_had_fast" = "1" ]; then
+      if [ "${DEFER_FAST_RESTORE:-0}" != "1" ]; then
+        fast_restore
+      fi
+    elif [ "$_had_wifi" = "1" ]; then
       wifi_on
       if ! wait_wlan0 15; then
         wifi_on
@@ -506,7 +519,11 @@ cmd_unload() {
     echo "Stock Wi-Fi driver restored"
   else
     sleep 2
-    [ "$_had_wifi" = "1" ] && wifi_on
+    if [ "$_had_fast" = "1" ]; then
+      [ "${DEFER_FAST_RESTORE:-0}" != "1" ] && fast_restore
+    elif [ "$_had_wifi" = "1" ]; then
+      wifi_on
+    fi
     set_error "Could not restore stock driver - reboot to restore Wi-Fi"
     echo "ERROR: $(cat "$LAST_ERR_FILE")" >&2
     return 1
@@ -767,6 +784,82 @@ start_receiver() {
   fi
 }
 
+# ── Fast mode ────────────────────────────────────────────────────────────────
+# AWDL and Wi-Fi share one radio on SM8750 (no DBS), so the fastest setup is
+# AWDL alone on ch 149 with mobile data. When roaming, keep Wi-Fi and use ch 6.
+FAST_STATE="$CFG_DIR/fast_state"     # what to restore; survives reboot (see service.sh)
+FAST_STATUS="$RUN_DIR/fast_status"   # off | active | roaming, shown in status JSON
+FAST_PRE_WIFI=""
+FAST_PRE_DATA=""
+
+is_roaming() {
+  case "$(getprop gsm.operator.isroaming 2>/dev/null)" in *true*) return 0 ;; esac
+  return 1
+}
+
+fast_capture_pre_state() {
+  [ "$FAST_MODE" = "1" ] || return 0
+  [ ! -f "$FAST_STATE" ] || return 0
+  is_roaming && return 0
+  FAST_PRE_WIFI="$(settings get global wifi_on 2>/dev/null || true)"
+  FAST_PRE_DATA="$(settings get global mobile_data 2>/dev/null || true)"
+}
+
+fast_select_channel() {
+  [ "$FAST_MODE" = "1" ] || { echo off > "$FAST_STATUS"; return 0; }
+  if is_roaming; then
+    AWDL_CHANNEL=6
+    echo roaming > "$FAST_STATUS"
+  else
+    AWDL_CHANNEL=149
+  fi
+  normalize_channel
+}
+
+fast_engage() {
+  [ "$FAST_MODE" = "1" ] || return 0
+  if is_roaming; then
+    echo roaming > "$FAST_STATUS"
+    return 0
+  fi
+  if [ ! -f "$FAST_STATE" ]; then
+    _fw="${FAST_PRE_WIFI:-$(settings get global wifi_on 2>/dev/null || true)}"
+    _fd="${FAST_PRE_DATA:-$(settings get global mobile_data 2>/dev/null || true)}"
+    {
+      printf 'WIFI_WAS=%s\n' "$(shell_quote "$_fw")"
+      printf 'DATA_WAS=%s\n' "$(shell_quote "$_fd")"
+    } > "$FAST_STATE"
+    chmod 0600 "$FAST_STATE" 2>/dev/null || true
+  fi
+  svc data enable >/dev/null 2>&1 || true
+  svc wifi disable >/dev/null 2>&1 || true
+  echo active > "$FAST_STATUS"
+}
+
+fast_restore() {
+  if [ ! -f "$FAST_STATE" ]; then
+    echo off > "$FAST_STATUS" 2>/dev/null || true
+    return 0
+  fi
+  WIFI_WAS=""
+  DATA_WAS=""
+  # shellcheck disable=SC1090
+  . "$FAST_STATE"
+  if [ "$WIFI_WAS" != "0" ]; then
+    wifi_on
+    if ! wait_wlan0 15; then
+      wifi_on
+      wait_wlan0 25 >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ "$DATA_WAS" = "0" ]; then
+    svc data disable >/dev/null 2>&1 || true
+  fi
+  rm -f "$FAST_STATE"
+  echo off > "$FAST_STATUS" 2>/dev/null || true
+  return 0
+}
+
 cmd_start() {
   target_mode="${1:-$PREFERRED_MODE}"
   [ "$target_mode" = "off" ] && target_mode="ask"
@@ -776,13 +869,19 @@ cmd_start() {
       RECEIVE_MODE="$target_mode"
       PREFERRED_MODE="$target_mode"
       save_config
+      fast_capture_pre_state
+      fast_select_channel
       radio_up || { write_state; return 1; }
       ensure_daemon
       start_receiver "$target_mode"
+      fast_engage
       ;;
     send-only)
+      fast_capture_pre_state
+      fast_select_channel
       radio_up || { write_state; return 1; }
       ensure_daemon
+      fast_engage
       ;;
     *)
       echo "ERROR: Invalid mode '$target_mode' (expected ask|auto|send-only)" >&2
@@ -804,8 +903,16 @@ cmd_stop() {
   rm -f "$PEERS_FILE"
   RECEIVE_MODE="off"
   save_config
+  _did_unload=0
   if [ "${RESTORE_ON_OFF:-0}" = "1" ] && [ "${SKIP_AUTO_RESTORE:-0}" != "1" ] && is_driver_loaded; then
-    SKIP_STOP_BEFORE_UNLOAD=1 cmd_unload >/dev/null 2>&1 || true
+    _did_unload=1
+    SKIP_STOP_BEFORE_UNLOAD=1 DEFER_FAST_RESTORE=1 cmd_unload >/dev/null 2>&1 || true
+  fi
+  # A set-config restart (KEEP_FAST_SESSION=1) keeps a Fast session's Wi-Fi off while FAST_MODE=1.
+  if [ "${DEFER_FAST_RESTORE:-0}" != "1" ]; then
+    if [ "$_did_unload" = "1" ] || [ "${KEEP_FAST_SESSION:-0}" != "1" ] || [ "$FAST_MODE" != "1" ]; then
+      fast_restore
+    fi
   fi
   if [ "${AIRDROPD_AUTO_OFF:-0}" != "1" ] && ! read_pid "$RUN_DIR/send.pid" >/dev/null; then
     stop_daemon
@@ -875,6 +982,10 @@ cmd_set_config() {
         case "${2:-0}" in 1) RESTORE_ON_OFF=1 ;; *) RESTORE_ON_OFF=0 ;; esac
         shift 2
         ;;
+      --fast-mode)
+        case "${2:-0}" in 1) FAST_MODE=1 ;; *) FAST_MODE=0 ;; esac
+        shift 2
+        ;;
       --speed)
         SPEED_PROFILE="${2:-max}"
         normalize_speed
@@ -891,7 +1002,7 @@ cmd_set_config() {
   save_config
 
   if [ "$was_active" = "1" ] && [ "$active_mode" != "off" ]; then
-    SKIP_AUTO_RESTORE=1 cmd_stop >/dev/null
+    KEEP_FAST_SESSION=1 SKIP_AUTO_RESTORE=1 cmd_stop >/dev/null
     cmd_start "$active_mode" >/dev/null
   else
     write_state
@@ -902,7 +1013,10 @@ cmd_set_config() {
 cmd_ensure_radio() {
   if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
     touch "$EPHEMERAL_FLAG"
-    radio_up || { write_state; return 1; }
+    fast_capture_pre_state
+    fast_select_channel
+    radio_up || { rm -f "$EPHEMERAL_FLAG"; write_state; return 1; }
+    fast_engage
   fi
   ensure_daemon
   write_state
@@ -912,7 +1026,7 @@ maybe_restore_stock_on_off() {
   if [ "${RESTORE_ON_OFF:-0}" = "1" ] && [ "${SKIP_AUTO_RESTORE:-0}" != "1" ] &&
      [ "$RECEIVE_MODE" = "off" ] && is_driver_loaded &&
      ! read_pid "$RUN_DIR/send.pid" >/dev/null && ! read_pid "$RUN_DIR/receive.pid" >/dev/null; then
-    SKIP_STOP_BEFORE_UNLOAD=1 cmd_unload >/dev/null 2>&1 || true
+    SKIP_STOP_BEFORE_UNLOAD=1 DEFER_FAST_RESTORE=1 cmd_unload >/dev/null 2>&1 || true
   fi
 }
 
@@ -927,6 +1041,7 @@ cmd_release_radio() {
     if ! read_pid "$RUN_DIR/send.pid" >/dev/null && ! read_pid "$RUN_DIR/receive.pid" >/dev/null; then
       sleep 0.3 2>/dev/null || true
       maybe_restore_stock_on_off
+      fast_restore
       stop_daemon
     fi
     write_state
@@ -939,12 +1054,15 @@ cmd_browse() {
   ephemeral=0
   if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
     ephemeral=1
+    fast_capture_pre_state
+    fast_select_channel
     radio_up || {
       err_msg="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
       [ -z "$err_msg" ] && err_msg="Failed to bring up AWDL radio"
       echo "$err_msg" >&2
       return 1
     }
+    fast_engage
     sleep 1
   fi
 
@@ -995,6 +1113,7 @@ cmd_browse() {
     rm -f "$PEERS_FILE"
     sleep 0.3 2>/dev/null || true
     maybe_restore_stock_on_off
+    fast_restore
     stop_daemon
     write_state
     notify_app_state
@@ -1046,12 +1165,15 @@ cmd_send() {
   ephemeral=0
   if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
     ephemeral=1
+    fast_capture_pre_state
+    fast_select_channel
     radio_up || {
       err_msg="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
       [ -z "$err_msg" ] && err_msg="Failed to bring up AWDL radio"
       printf '{"ok":false,"error":"%s"}\n' "$(json_escape "$err_msg")"
       return 1
     }
+    fast_engage
     sleep 1
   fi
 
@@ -1103,6 +1225,7 @@ cmd_send() {
     rm -f "$PEERS_FILE"
     sleep 0.3 2>/dev/null || true
     maybe_restore_stock_on_off
+    fast_restore
     stop_daemon
     write_state
     notify_app_state
@@ -1280,6 +1403,12 @@ emit_state_json() {
   printf '"auto_start":%s,' "$([ "$AUTO_START" = "1" ] && echo true || echo false)"
   printf '"load_at_boot":%s,' "$([ "$LOAD_AT_BOOT" = "1" ] && echo true || echo false)"
   printf '"restore_on_off":%s,' "$([ "$RESTORE_ON_OFF" = "1" ] && echo true || echo false)"
+  printf '"fast_mode":%s,' "$([ "$FAST_MODE" = "1" ] && echo true || echo false)"
+  _fs=off
+  if { [ "$RECEIVE_MODE" != "off" ] || [ -f "$EPHEMERAL_FLAG" ] || [ -f "$FAST_STATE" ]; } && [ -f "$FAST_STATUS" ]; then
+    _fs="$(cat "$FAST_STATUS" 2>/dev/null)"
+  fi
+  printf '"fast_state":"%s",' "$(json_escape "${_fs:-off}")"
   printf '"speed_profile":"%s",' "$(json_escape "$SPEED_PROFILE")"
   printf '"pending_request":"%s",' "$(json_escape "$pending")"
   printf '"last_error":"%s",' "$(json_escape "$last_err")"
@@ -1301,6 +1430,9 @@ cmd="${1:-status}"
 shift 2>/dev/null || true
 
 case "$cmd" in
+  fast-restore)
+    fast_restore
+    ;;
   status)
     write_state
     cat "$STATE_FILE"
@@ -1388,7 +1520,7 @@ case "$cmd" in
     HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" "$OWLY_BIN" "$@"
     ;;
   *)
-    echo "Usage: airdropctl {status|preflight|test-stock-cycle|load|unload|start [ask|auto|send-only]|stop|toggle|set-mode <off|ask|auto|send-only>|set-config [--name .. --dir .. --channel .. --mac .. --speed max|fast|compatible --auto-start 0|1 --load-at-boot 0|1]|ensure-radio|release-radio|browse [secs]|send [--mac ..|--to ..] [--seconds N] [--url .. | files...]|accept|decline|cancel-send|cancel-receive|logs|owly|help}" >&2
+    echo "Usage: airdropctl {status|preflight|test-stock-cycle|load|unload|start [ask|auto|send-only]|stop|toggle|set-mode <off|ask|auto|send-only>|set-config [--name .. --dir .. --channel .. --mac .. --speed max|fast|compatible --auto-start 0|1 --load-at-boot 0|1 --restore-on-off 0|1 --fast-mode 0|1]|fast-restore|ensure-radio|release-radio|browse [secs]|send [--mac ..|--to ..] [--seconds N] [--url .. | files...]|accept|decline|cancel-send|cancel-receive|logs|owly|help}" >&2
     exit 1
     ;;
 esac
