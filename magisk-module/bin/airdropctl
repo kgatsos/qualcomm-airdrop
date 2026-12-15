@@ -54,7 +54,7 @@ Usage:
       --auto-start <0|1>             Auto-start AirDrop at boot
       --load-at-boot <0|1>           Swap driver at boot
       --restore-on-off <0|1>         Auto-restore stock KO when AirDrop turns Off
-      --fast-mode <0|1>              While on: Wi-Fi off, mobile data on, ch 149 (ch 6 + Wi-Fi when roaming)
+      --fast-mode <0|1>              While on: Wi-Fi off, mobile data on, 5 GHz solo (ch 44 EU / 149 US; ch 6 + Wi-Fi when roaming)
   airdropctl fast-restore            Restore Wi-Fi/mobile data if a Fast Mode session was interrupted
   airdropctl browse [secs]           Scan nearby AirDrop receivers (default 5s)
   airdropctl send [options] [--] <file...> | --url <URL>
@@ -179,6 +179,14 @@ FAST_MODE="0"
 # Note: A-MSDU aggregation needs an HT/VHT PHY - legacy OFDM PPDUs cannot carry the
 # ~7.9 KB aggregated MPDUs, which is why "OFDM 24 + A-MSDU" broke sending.
 SPEED_PROFILE="max"
+
+channel_to_freq() {
+  case "$1" in
+    44)  printf '5220' ;;
+    149) printf '5745' ;;
+    *)   printf '2437' ;;
+  esac
+}
 
 normalize_channel() {
   case "$AWDL_CHANNEL" in
@@ -639,6 +647,9 @@ radio_up() {
   normalize_channel
   normalize_speed
 
+  use_chan="${ACTIVE_CHANNEL:-$AWDL_CHANNEL}"
+  use_freq="${ACTIVE_FREQ:-$AWDL_FREQ}"
+
   if ! is_awdl_enabled && is_softap_active; then
     set_error "Wi-Fi Hotspot is active — turn off Hotspot to use AirDrop"
     return 1
@@ -648,8 +659,20 @@ radio_up() {
     cmd_load || return 1
   fi
 
-  if ! is_awdl_enabled; then
-    echo "$AWDL_FREQ" > "$PARAMS/awdl_freq" || { set_error "Failed writing awdl_freq"; return 1; }
+  _need_enable=0
+  if is_awdl_enabled; then
+    _cur_freq="$(sed -n 's/.*freq=\([0-9]*\).*/\1/p' "$PARAMS/awdl_status" 2>/dev/null | head -n 1)"
+    if [ -n "$_cur_freq" ] && [ "$_cur_freq" != "$use_freq" ]; then
+      stop_pidfile "$RUN_DIR/standalone.pid"
+      echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
+      _need_enable=1
+    fi
+  else
+    _need_enable=1
+  fi
+
+  if [ "$_need_enable" = "1" ]; then
+    echo "$use_freq" > "$PARAMS/awdl_freq" || { set_error "Failed writing awdl_freq"; return 1; }
     echo "$AWDL_MAC" > "$PARAMS/awdl_mac" || { set_error "Failed writing awdl_mac"; return 1; }
     # PHY / A-MSDU / queue tuning before awdl_enable=1.
     #
@@ -700,7 +723,7 @@ radio_up() {
       nohup "$OWLY_BIN" standalone \
         --monitor awdlmon0 \
         --tap awdl0 \
-        --channel "$AWDL_CHANNEL" \
+        --channel "$use_chan" \
         --mac "$AWDL_MAC" \
         --name "$DEVICE_NAME" \
         --peers-file "$PEERS_FILE" \
@@ -737,6 +760,7 @@ radio_up() {
     # Disable Nagle on the loopback path owly uses for HTTPS; not harmful.
     sysctl -w net.ipv4.tcp_low_latency=1    2>/dev/null || true
   fi
+  printf '%s\n' "$use_chan" > "$ACTIVE_CHAN_FILE" 2>/dev/null || true
   clear_error
   return 0
 }
@@ -786,15 +810,57 @@ start_receiver() {
 
 # ── Fast mode ────────────────────────────────────────────────────────────────
 # AWDL and Wi-Fi share one radio on SM8750 (no DBS), so the fastest setup is
-# AWDL alone on ch 149 with mobile data. When roaming, keep Wi-Fi and use ch 6.
+# AWDL alone on a 5 GHz social channel (Ch 44 in EU/ETSI, Ch 149 in US/FCC/CN)
+# with mobile data. When roaming, keep Wi-Fi and use Ch 6 instead.
 FAST_STATE="$CFG_DIR/fast_state"     # what to restore; survives reboot (see service.sh)
 FAST_STATUS="$RUN_DIR/fast_status"   # off | active | roaming, shown in status JSON
+ACTIVE_CHAN_FILE="$RUN_DIR/active_channel"
+ACTIVE_CHANNEL=""
+ACTIVE_FREQ=""
 FAST_PRE_WIFI=""
 FAST_PRE_DATA=""
 
 is_roaming() {
   case "$(getprop gsm.operator.isroaming 2>/dev/null)" in *true*) return 0 ;; esac
   return 1
+}
+
+fast_default_5ghz_channel() {
+  # Honor an explicitly configured 5 GHz channel (44 for EU/ETSI, 149 for US/FCC/CN).
+  case "$AWDL_CHANNEL" in
+    44|149) printf '%s' "$AWDL_CHANNEL"; return 0 ;;
+  esac
+  # Otherwise pick the regional 5 GHz AWDL social channel from SIM / Wi-Fi country / ROM.
+  _cc=""
+  _iso="$(getprop gsm.operator.iso-country 2>/dev/null || true)"
+  _old_ifs="$IFS"
+  IFS=','
+  for _part in $_iso; do
+    _part="$(printf '%s' "$_part" | tr -cd 'A-Za-z' | tr 'A-Z' 'a-z')"
+    if [ -n "$_part" ]; then
+      _cc="$_part"
+      break
+    fi
+  done
+  IFS="$_old_ifs"
+  if [ -z "$_cc" ]; then
+    _cc="$(getprop ro.boot.wificountrycode 2>/dev/null | tr -cd 'A-Za-z' | tr 'A-Z' 'a-z')"
+  fi
+  if [ -z "$_cc" ]; then
+    case "${TARGET_ROM:-}" in
+      *CN*) _cc="cn" ;;
+      *IN*) _cc="in" ;;
+      *EU*|*EEA*) _cc="eu" ;;
+    esac
+  fi
+  case "$_cc" in
+    us|ca|cn|in|hk|tw|sg|au|nz|mx|br|kr|th|my|ph|vn|id|sa|ae|za|ar|cl|co|pe)
+      printf '149'
+      ;;
+    *)
+      printf '44'
+      ;;
+  esac
 }
 
 fast_capture_pre_state() {
@@ -806,14 +872,21 @@ fast_capture_pre_state() {
 }
 
 fast_select_channel() {
-  [ "$FAST_MODE" = "1" ] || { echo off > "$FAST_STATUS"; return 0; }
+  normalize_channel
+  if [ "$FAST_MODE" != "1" ]; then
+    ACTIVE_CHANNEL="$AWDL_CHANNEL"
+    ACTIVE_FREQ="$AWDL_FREQ"
+    echo off > "$FAST_STATUS"
+    return 0
+  fi
   if is_roaming; then
-    AWDL_CHANNEL=6
+    ACTIVE_CHANNEL="6"
+    ACTIVE_FREQ="2437"
     echo roaming > "$FAST_STATUS"
   else
-    AWDL_CHANNEL=149
+    ACTIVE_CHANNEL="$(fast_default_5ghz_channel)"
+    ACTIVE_FREQ="$(channel_to_freq "$ACTIVE_CHANNEL")"
   fi
-  normalize_channel
 }
 
 fast_engage() {
@@ -871,7 +944,15 @@ cmd_start() {
       save_config
       fast_capture_pre_state
       fast_select_channel
-      radio_up || { write_state; return 1; }
+      if ! radio_up; then
+        RECEIVE_MODE="off"
+        save_config
+        rm -f "$ACTIVE_CHAN_FILE"
+        fast_restore
+        write_state
+        notify_app_state
+        return 1
+      fi
       ensure_daemon
       start_receiver "$target_mode"
       fast_engage
@@ -879,7 +960,13 @@ cmd_start() {
     send-only)
       fast_capture_pre_state
       fast_select_channel
-      radio_up || { write_state; return 1; }
+      if ! radio_up; then
+        rm -f "$ACTIVE_CHAN_FILE"
+        fast_restore
+        write_state
+        notify_app_state
+        return 1
+      fi
       ensure_daemon
       fast_engage
       ;;
@@ -893,7 +980,7 @@ cmd_start() {
 }
 
 cmd_stop() {
-  rm -f "$EPHEMERAL_FLAG"
+  rm -f "$EPHEMERAL_FLAG" "$ACTIVE_CHAN_FILE"
   cleanup_port8770_redirect
   stop_receiver
   stop_pidfile "$RUN_DIR/standalone.pid"
@@ -1015,7 +1102,12 @@ cmd_ensure_radio() {
     touch "$EPHEMERAL_FLAG"
     fast_capture_pre_state
     fast_select_channel
-    radio_up || { rm -f "$EPHEMERAL_FLAG"; write_state; return 1; }
+    if ! radio_up; then
+      rm -f "$EPHEMERAL_FLAG" "$ACTIVE_CHAN_FILE"
+      fast_restore
+      write_state
+      return 1
+    fi
     fast_engage
   fi
   ensure_daemon
@@ -1032,17 +1124,26 @@ maybe_restore_stock_on_off() {
 
 cmd_release_radio() {
   if [ -f "$EPHEMERAL_FLAG" ] && [ "$RECEIVE_MODE" = "off" ]; then
-    rm -f "$EPHEMERAL_FLAG"
+    rm -f "$EPHEMERAL_FLAG" "$ACTIVE_CHAN_FILE"
     stop_pidfile "$RUN_DIR/standalone.pid"
     if is_driver_loaded && is_awdl_enabled; then
       echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
     fi
     rm -f "$PEERS_FILE"
+    # Wait briefly if a send process is still tearing down before unloading/stopping daemon.
+    _wi=0
+    while read_pid "$RUN_DIR/send.pid" >/dev/null && [ "$_wi" -lt 10 ]; do
+      sleep 0.1 2>/dev/null || sleep 1
+      _wi=$((_wi + 1))
+    done
     if ! read_pid "$RUN_DIR/send.pid" >/dev/null && ! read_pid "$RUN_DIR/receive.pid" >/dev/null; then
       sleep 0.3 2>/dev/null || true
       maybe_restore_stock_on_off
       fast_restore
       stop_daemon
+    else
+      # Radio was already torn down; never leave Wi-Fi disabled with an orphaned fast_state.
+      fast_restore
     fi
     write_state
     notify_app_state
@@ -1057,6 +1158,8 @@ cmd_browse() {
     fast_capture_pre_state
     fast_select_channel
     radio_up || {
+      rm -f "$ACTIVE_CHAN_FILE"
+      fast_restore
       err_msg="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
       [ -z "$err_msg" ] && err_msg="Failed to bring up AWDL radio"
       echo "$err_msg" >&2
@@ -1108,6 +1211,7 @@ cmd_browse() {
 
   rm -f "$out_file"
   if [ "$ephemeral" = "1" ] && [ ! -f "$EPHEMERAL_FLAG" ] && [ "$RECEIVE_MODE" = "off" ]; then
+    rm -f "$ACTIVE_CHAN_FILE"
     stop_pidfile "$RUN_DIR/standalone.pid"
     echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
     rm -f "$PEERS_FILE"
@@ -1168,6 +1272,8 @@ cmd_send() {
     fast_capture_pre_state
     fast_select_channel
     radio_up || {
+      rm -f "$ACTIVE_CHAN_FILE"
+      fast_restore
       err_msg="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
       [ -z "$err_msg" ] && err_msg="Failed to bring up AWDL radio"
       printf '{"ok":false,"error":"%s"}\n' "$(json_escape "$err_msg")"
@@ -1220,6 +1326,7 @@ cmd_send() {
   fi
 
   if [ "$ephemeral" = "1" ] && [ ! -f "$EPHEMERAL_FLAG" ] && [ "$RECEIVE_MODE" = "off" ]; then
+    rm -f "$ACTIVE_CHAN_FILE"
     stop_pidfile "$RUN_DIR/standalone.pid"
     echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
     rm -f "$PEERS_FILE"
@@ -1383,6 +1490,33 @@ emit_state_json() {
   last_err=""
   [ -f "$LAST_ERR_FILE" ] && last_err="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
 
+  act_chan="$AWDL_CHANNEL"
+  act_freq="$AWDL_FREQ"
+  if [ "$awdl_en" = "true" ]; then
+    _kf="$(printf '%s' "$awdl_stat" | sed -n 's/.*freq=\([0-9]*\).*/\1/p')"
+    case "$_kf" in
+      2437) act_chan="6";   act_freq="2437" ;;
+      5220) act_chan="44";  act_freq="5220" ;;
+      5745) act_chan="149"; act_freq="5745" ;;
+      *)
+        if [ -f "$ACTIVE_CHAN_FILE" ]; then
+          _ac="$(tr -cd '0-9' < "$ACTIVE_CHAN_FILE" 2>/dev/null)"
+          case "$_ac" in
+            6|44|149) act_chan="$_ac"; act_freq="$(channel_to_freq "$_ac")" ;;
+          esac
+        elif [ -n "${ACTIVE_CHANNEL:-}" ]; then
+          act_chan="$ACTIVE_CHANNEL"
+          act_freq="${ACTIVE_FREQ:-$(channel_to_freq "$ACTIVE_CHANNEL")}"
+        fi
+        ;;
+    esac
+  elif [ -f "$ACTIVE_CHAN_FILE" ] && [ "$st_run" = "true" ]; then
+    _ac="$(tr -cd '0-9' < "$ACTIVE_CHAN_FILE" 2>/dev/null)"
+    case "$_ac" in
+      6|44|149) act_chan="$_ac"; act_freq="$(channel_to_freq "$_ac")" ;;
+    esac
+  fi
+
   printf '{'
   printf '"driver_loaded":%s,' "$drv"
   printf '"awdl_enabled":%s,' "$awdl_en"
@@ -1399,6 +1533,8 @@ emit_state_json() {
   printf '"download_dir":"%s",' "$(json_escape "$DOWNLOAD_DIR")"
   printf '"channel":%s,' "$AWDL_CHANNEL"
   printf '"freq":%s,' "$AWDL_FREQ"
+  printf '"active_channel":%s,' "$act_chan"
+  printf '"active_freq":%s,' "$act_freq"
   printf '"mac":"%s",' "$(json_escape "$AWDL_MAC")"
   printf '"auto_start":%s,' "$([ "$AUTO_START" = "1" ] && echo true || echo false)"
   printf '"load_at_boot":%s,' "$([ "$LOAD_AT_BOOT" = "1" ] && echo true || echo false)"

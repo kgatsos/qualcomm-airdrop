@@ -379,7 +379,7 @@ private fun AirDropSettingsScreen(
                                     text = if (state.fastState == "roaming") {
                                         "Roaming: Fast mode paused, staying on Wi-Fi (channel 6)"
                                     } else {
-                                        "Fast mode: Wi-Fi off, mobile data on, channel 149"
+                                        "Fast mode: Wi-Fi off, mobile data on, channel ${state.activeChannel}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.fgMuted,
@@ -397,17 +397,8 @@ private fun AirDropSettingsScreen(
                     }
 
                     // Telemetry chips
-                    val activeChannel = when {
-                        state.awdlEnabled && state.fastState == "active" -> 149
-                        state.awdlEnabled && state.fastState == "roaming" -> 6
-                        else -> state.channel
-                    }
-                    val activeFreq = when (activeChannel) {
-                        6 -> 2437
-                        44 -> 5220
-                        149 -> 5745
-                        else -> state.freq
-                    }
+                    val chipChannel = if (state.awdlEnabled) state.activeChannel else state.channel
+                    val chipFreq = if (state.awdlEnabled) state.activeFreq else state.freq
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -417,7 +408,7 @@ private fun AirDropSettingsScreen(
                             dotColor = if (state.driverLoaded) palette.green else palette.amber,
                         )
                         StatusChip(
-                            text = "Ch $activeChannel · $activeFreq MHz",
+                            text = "Ch $chipChannel · $chipFreq MHz",
                             dotColor = if (state.awdlEnabled) palette.blue else palette.fgSubtle,
                         )
                         StatusChip(
@@ -834,7 +825,7 @@ private fun AirDropSettingsScreen(
                             )
                         }
 
-                        // Fast mode: AWDL alone on ch 149 with mobile data (Wi-Fi off while on)
+                        // Fast mode: AWDL alone on 5 GHz (Ch 44 EU / Ch 149 US) with mobile data (Wi-Fi off while on)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -847,7 +838,7 @@ private fun AirDropSettingsScreen(
                                     color = palette.fgStrong,
                                 )
                                 Text(
-                                    text = "While on: Wi-Fi off, mobile data on, channel 149 (~4× faster). Restored when Off. Not used while roaming.",
+                                    text = "While on: Wi-Fi off, mobile data on, 5 GHz solo (Ch 44 EU / Ch 149 US, ~4× faster). Restored when Off. Paused while roaming.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.fgMuted,
                                 )

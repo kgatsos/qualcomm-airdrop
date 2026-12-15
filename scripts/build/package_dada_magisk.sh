@@ -18,7 +18,7 @@ case "$TARGET_DEVICE" in
     STOCK_KO_SHA256="592a1169bbfd6103b40e0887a5786748b386b46ac03f929bd861cf3eab73f325"
     DEFAULT_APK="$BUILD_OUT/xiaomi15-airdrop.apk"
     DEFAULT_ZIP="$BUILD_OUT/xiaomi15-dada-airdrop-OS3.0.307.0-k6.6.118-magisk.zip"
-    MOD_VERSION="1.9.1-OS3.0.307.0-k6.6.118"
+    MOD_VERSION="1.9.2-OS3.0.307.0-k6.6.118"
     ;;
   xuanyuan)
     MOD_ID="xiaomi15u-airdrop"
@@ -30,7 +30,7 @@ case "$TARGET_DEVICE" in
     STOCK_KO_SHA256="5445fa662377377327d2f89efdbc53904ef814c45e6025fe1d4d5d7d2139f6cb"
     DEFAULT_APK="$BUILD_OUT/xiaomi15u-airdrop.apk"
     DEFAULT_ZIP="$BUILD_OUT/xiaomi15u-xuanyuan-airdrop-OS3.0.304.0-k6.6.118-magisk.zip"
-    MOD_VERSION="1.9.1-OS3.0.304.0-k6.6.118"
+    MOD_VERSION="1.9.2-OS3.0.304.0-k6.6.118"
     ;;
   *)
     echo "ERROR: Unsupported TARGET_DEVICE '$TARGET_DEVICE' (expected dada or xuanyuan)" >&2
@@ -67,7 +67,7 @@ cat > "$STAGE_DIR/module.prop" <<EOF
 id=$MOD_ID
 name=$MARKET_NAME ($TARGET_DEVICE) - Native AirDrop (AWDL / owly) [hardened]
 version=$MOD_VERSION
-versionCode=191
+versionCode=192
 author=Th0rgal ($MARKET_NAME port, hardened)
 description=RAM-only concurrent AWDL driver + owly AirDrop daemon for $MARKET_NAME ($TARGET_ROM, kernel $TARGET_KVER_PREFIX). Root-only control, preflight checks, auto-rollback to stock Wi-Fi, boot-loop guard. Driver is not swapped at boot unless enabled. Zero /vendor or /boot edits.
 EOF
@@ -115,7 +115,7 @@ chmod 0644 \
 
 (
   cd "$STAGE_DIR"
-  sha256sum qca_cld3_peach_v2-awdl.ko bin/owly bin/airdropctl bin/airdropd "$APK_BASENAME" service.sh customize.sh sepolicy.rule module.prop device.prop > SHA256SUMS.txt
+  sha256sum qca_cld3_peach_v2-awdl.ko bin/owly bin/airdropctl bin/airdropd "$APK_BASENAME" service.sh uninstall.sh customize.sh sepolicy.rule module.prop device.prop > SHA256SUMS.txt
 )
 chmod 0644 "$STAGE_DIR/SHA256SUMS.txt"
 

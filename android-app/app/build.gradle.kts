@@ -12,8 +12,8 @@ android {
         applicationId = "com.th0rgal.razrairdrop"
         minSdk = 31
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.9.0"
+        versionCode = 19
+        versionName = "1.9.2"
 
         vectorDrawables {
             useSupportLibrary = true

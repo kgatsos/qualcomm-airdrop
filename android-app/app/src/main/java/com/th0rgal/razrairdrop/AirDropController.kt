@@ -85,6 +85,8 @@ data class AirDropState(
     val downloadDir: String = "/sdcard/Download/AirDrop",
     val channel: Int = 6,
     val freq: Int = 2437,
+    val activeChannel: Int = 6,
+    val activeFreq: Int = 2437,
     val mac: String = "02:17:f2:60:00:02",
     val autoStart: Boolean = false,
     val loadAtBoot: Boolean = false,
@@ -515,6 +517,8 @@ object AirDropController {
                 }
             }
         }
+        val cfgChannel = obj.optInt("channel", 6)
+        val cfgFreq = obj.optInt("freq", 2437)
         return AirDropState(
             moduleInstalled = true,
             rootAvailable = true,
@@ -529,8 +533,10 @@ object AirDropController {
             preferredMode = ReceiveMode.fromWire(obj.optString("preferred_mode", "ask")),
             deviceName = obj.optString("device_name", defaultDeviceName()),
             downloadDir = obj.optString("download_dir", "/sdcard/Download/AirDrop"),
-            channel = obj.optInt("channel", 6),
-            freq = obj.optInt("freq", 2437),
+            channel = cfgChannel,
+            freq = cfgFreq,
+            activeChannel = obj.optInt("active_channel", cfgChannel),
+            activeFreq = obj.optInt("active_freq", cfgFreq),
             mac = obj.optString("mac", "02:17:f2:60:00:02"),
             autoStart = obj.optBoolean("auto_start", false),
             loadAtBoot = obj.optBoolean("load_at_boot", false),
