@@ -10,35 +10,53 @@ TARGET_DEVICE="${TARGET_DEVICE:-dada}"
 case "$TARGET_DEVICE" in
   dada)
     MOD_ID="xiaomi15-airdrop"
+    TARGET_DEVICE_PROP="dada"
     MARKET_NAME="Xiaomi 15"
     TARGET_ROM="OS3.0.307.0.WOCCNXM"
     TARGET_KVER="6.6.118-android15-8-gc44b714366cc-abogki519650608-4k"
     TARGET_KVER_PREFIX="6.6.118"
     STOCK_KO="/vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko"
     STOCK_KO_SHA256="592a1169bbfd6103b40e0887a5786748b386b46ac03f929bd861cf3eab73f325"
+    DEFAULT_KO="$BUILD_OUT/qca_cld3_peach_v2-awdl.ko"
     DEFAULT_APK="$BUILD_OUT/xiaomi15-airdrop.apk"
     DEFAULT_ZIP="$BUILD_OUT/xiaomi15-dada-airdrop-OS3.0.307.0-k6.6.118-magisk.zip"
     MOD_VERSION="1.9.2-OS3.0.307.0-k6.6.118"
     ;;
   xuanyuan)
     MOD_ID="xiaomi15u-airdrop"
+    TARGET_DEVICE_PROP="xuanyuan"
     MARKET_NAME="Xiaomi 15 Ultra"
     TARGET_ROM="OS3.0.304.0.WOAEUXM"
     TARGET_KVER="6.6.118-android15-8-ge56cf6b09cca-ab15511674-4k"
     TARGET_KVER_PREFIX="6.6.118"
     STOCK_KO="/vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko"
     STOCK_KO_SHA256="5445fa662377377327d2f89efdbc53904ef814c45e6025fe1d4d5d7d2139f6cb"
+    DEFAULT_KO="$BUILD_OUT/qca_cld3_peach_v2-awdl.ko"
     DEFAULT_APK="$BUILD_OUT/xiaomi15u-airdrop.apk"
     DEFAULT_ZIP="$BUILD_OUT/xiaomi15u-xuanyuan-airdrop-OS3.0.304.0-k6.6.118-magisk.zip"
     MOD_VERSION="1.9.2-OS3.0.304.0-k6.6.118"
     ;;
+  xuanyuan-os4)
+    MOD_ID="xiaomi15u-airdrop"
+    TARGET_DEVICE_PROP="xuanyuan"
+    MARKET_NAME="Xiaomi 15 Ultra"
+    TARGET_ROM="OS4.0.8.0.XOAEUXM"
+    TARGET_KVER="6.6.118-android15-8-g0908354dac1b-ab16143355-4k"
+    TARGET_KVER_PREFIX="6.6.118"
+    STOCK_KO="/vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko"
+    STOCK_KO_SHA256="d0772e452a880c22586c26684b9e14cda44f4b2acf2c35990bef06d4da252105"
+    DEFAULT_KO="$BUILD_OUT/qca_cld3_peach_v2-awdl-os4.ko"
+    DEFAULT_APK="$BUILD_OUT/xiaomi15u-airdrop.apk"
+    DEFAULT_ZIP="$BUILD_OUT/xiaomi15u-xuanyuan-airdrop-OS4.0.8.0-k6.6.118-magisk.zip"
+    MOD_VERSION="1.9.2-OS4.0.8.0-k6.6.118"
+    ;;
   *)
-    echo "ERROR: Unsupported TARGET_DEVICE '$TARGET_DEVICE' (expected dada or xuanyuan)" >&2
+    echo "ERROR: Unsupported TARGET_DEVICE '$TARGET_DEVICE' (expected dada, xuanyuan, or xuanyuan-os4)" >&2
     exit 1
     ;;
 esac
 
-KO_PATH="${KO_PATH:-$BUILD_OUT/qca_cld3_peach_v2-awdl.ko}"
+KO_PATH="${KO_PATH:-$DEFAULT_KO}"
 OWLY_PATH="${OWLY_PATH:-$BUILD_OUT/owly-aarch64-musl}"
 APK_PATH="${APK_PATH:-$DEFAULT_APK}"
 if [[ ! -f "$APK_PATH" && -f "$BUILD_OUT/xiaomi15-airdrop.apk" ]]; then
@@ -65,7 +83,7 @@ cp "$APK_PATH" "$STAGE_DIR/$APK_BASENAME"
 
 cat > "$STAGE_DIR/module.prop" <<EOF
 id=$MOD_ID
-name=$MARKET_NAME ($TARGET_DEVICE) - Native AirDrop (AWDL / owly) [hardened]
+name=$MARKET_NAME ($TARGET_DEVICE_PROP) - Native AirDrop (AWDL / owly) [hardened]
 version=$MOD_VERSION
 versionCode=192
 author=Th0rgal ($MARKET_NAME port, hardened)
@@ -73,7 +91,7 @@ description=RAM-only concurrent AWDL driver + owly AirDrop daemon for $MARKET_NA
 EOF
 
 cat > "$STAGE_DIR/device.prop" <<EOF
-TARGET_DEVICE=$TARGET_DEVICE
+TARGET_DEVICE=$TARGET_DEVICE_PROP
 TARGET_MARKETNAME="$MARKET_NAME"
 TARGET_ROM=$TARGET_ROM
 TARGET_KVER=$TARGET_KVER

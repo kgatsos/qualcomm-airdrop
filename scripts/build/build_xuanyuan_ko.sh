@@ -1,17 +1,33 @@
 #!/usr/bin/env bash
 # Build & ABI-verify qca_cld3_peach_v2-baseline.ko and qca_cld3_peach_v2-awdl.ko
-# for Xiaomi 15 Ultra (xuanyuan, OS3.0.304.0.WOAEUXM, kernel 6.6.118).
+# for Xiaomi 15 Ultra (xuanyuan, OS3.0.304.0.WOAEUXM [os3] or OS4.0.8.0.XOAEUXM [os4], kernel 6.6.118).
 set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 WORK_DIR="${WORK_DIR:-/root/xuanyuan-airdrop-build/work}"
-OUT_DIR="${OUT_DIR:-$WORK_DIR/out}"
-STOCK_DIR="$REPO_ROOT/stock-artifacts/xuanyuan"
+TARGET_VARIANT="${TARGET_VARIANT:-os3}"
+case "$TARGET_VARIANT" in
+  os4)
+    STOCK_DIR="${STOCK_DIR:-$REPO_ROOT/stock-artifacts/xuanyuan-os4}"
+    LOCALVERSION_ANDROID="${LOCALVERSION_ANDROID:--android15-8-g0908354dac1b-ab16143355-4k}"
+    OUT_DIR="${OUT_DIR:-$WORK_DIR/out-os4}"
+    KBUILD_OUT="${KBUILD_OUT:-$WORK_DIR/kbuild-out-os4}"
+    ;;
+  os3)
+    STOCK_DIR="${STOCK_DIR:-$REPO_ROOT/stock-artifacts/xuanyuan}"
+    LOCALVERSION_ANDROID="${LOCALVERSION_ANDROID:--android15-8-ge56cf6b09cca-ab15511674-4k}"
+    OUT_DIR="${OUT_DIR:-$WORK_DIR/out}"
+    KBUILD_OUT="${KBUILD_OUT:-$WORK_DIR/kbuild-out}"
+    ;;
+  *)
+    echo "ERROR: Unsupported TARGET_VARIANT '$TARGET_VARIANT' (expected os3 or os4)" >&2
+    exit 1
+    ;;
+esac
 JOBS="${JOBS:-$(nproc)}"
-LOCALVERSION_ANDROID="-android15-8-ge56cf6b09cca-ab15511674-4k"
 EXPECTED_VERMAGIC="6.6.118${LOCALVERSION_ANDROID} SMP preempt mod_unload modversions aarch64"
 
-mkdir -p "$WORK_DIR/src" "$WORK_DIR/toolchains" "$WORK_DIR/kbuild-out" "$OUT_DIR"
+mkdir -p "$WORK_DIR/src" "$WORK_DIR/toolchains" "$KBUILD_OUT" "$OUT_DIR"
 
 # 1. Fetch AOSP clang-r510928 + build-tools if not present
 CLANG_DIR="$WORK_DIR/toolchains/clang-r510928"
@@ -85,7 +101,6 @@ export LD="$CLANG_DIR/bin/ld.lld"
 
 sed -i 's|^SUBLEVEL = .*|SUBLEVEL = 118|' "$WORK_DIR/src/kernel-msm/Makefile"
 
-KBUILD_OUT="$WORK_DIR/kbuild-out"
 cp "$STOCK_DIR/boot_ikconfig.config" "$KBUILD_OUT/.config"
 cat "$STOCK_DIR/sun_perf.config" "$STOCK_DIR/xuanyuan_perf.config" >> "$KBUILD_OUT/.config"
 
