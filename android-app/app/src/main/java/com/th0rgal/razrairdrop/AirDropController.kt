@@ -112,10 +112,10 @@ object AirDropController {
     }
 
     private val CTL_CANDIDATES = listOf(
-        "/data/adb/modules/xiaomi15u-airdrop/bin/airdropctl",
-        "/data/adb/modules/xiaomi15-airdrop/bin/airdropctl",
         "/data/adb/modules_update/xiaomi15u-airdrop/bin/airdropctl",
+        "/data/adb/modules/xiaomi15u-airdrop/bin/airdropctl",
         "/data/adb/modules_update/xiaomi15-airdrop/bin/airdropctl",
+        "/data/adb/modules/xiaomi15-airdrop/bin/airdropctl",
         "/data/adb/modules/razr-airdrop/bin/airdropctl",
         "/data/local/tmp/awdl/airdropctl",
     )
@@ -288,7 +288,7 @@ object AirDropController {
     }
 
     suspend fun browse(seconds: Int = 5): Pair<List<AirDropPeer>, String?> {
-        val res = runCtl("browse $seconds", timeoutMs = (seconds + 15) * 1000L)
+        val res = runCtl("browse $seconds", timeoutMs = (seconds + 45) * 1000L)
         if (res.exitCode == 127) {
             return emptyList<AirDropPeer>() to "Magisk / KernelSU AirDrop module is not installed."
         }

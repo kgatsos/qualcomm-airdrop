@@ -81,10 +81,14 @@ class AirDropWakeService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val deviceLabel = AirDropController.readCachedState(Long.MAX_VALUE)
+            ?.deviceName
+            ?.takeIf { it.isNotBlank() }
+            ?: AirDropController.defaultDeviceName()
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_qs_airdrop)
             .setContentTitle("AirDrop Discoverable")
-            .setContentText("Nearby Apple devices can find and send files to ${AirDropController.defaultDeviceName()}")
+            .setContentText("Nearby Apple devices can find and send files to $deviceLabel")
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openIntent)

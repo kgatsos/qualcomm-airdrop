@@ -166,6 +166,7 @@ private fun AirDropSettingsScreen(
 
     val initialCached = remember { AirDropController.readCachedState(Long.MAX_VALUE) }
     var state by remember { mutableStateOf(initialCached ?: AirDropState()) }
+    val bleStatus by AirDropBleWake.statusFlow.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scannedPeers by remember { mutableStateOf<List<AirDropPeer>>(emptyList()) }
@@ -385,6 +386,18 @@ private fun AirDropSettingsScreen(
                                     color = palette.fgMuted,
                                 )
                             }
+                            val bleWarn = if (state.discoverable || scanning) {
+                                AirDropBleWake.warningMessage(bleStatus)
+                            } else {
+                                null
+                            }
+                            if (bleWarn != null) {
+                                Text(
+                                    text = bleWarn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.amber,
+                                )
+                            }
                         }
 
                         if (busy) {
@@ -571,11 +584,16 @@ private fun AirDropSettingsScreen(
                             scope.launch {
                                 scanning = true
                                 feedback = null
-                                val (found, err) = AirDropController.browse(5)
-                                scannedPeers = found
-                                if (err != null) feedback = err
-                                applyState(AirDropController.getStatus(), syncInputs = false)
-                                scanning = false
+                                AirDropBleWake.setShareActive(context, true)
+                                try {
+                                    val (found, err) = AirDropController.browse(12)
+                                    scannedPeers = found
+                                    if (err != null) feedback = err
+                                    applyState(AirDropController.getStatus(), syncInputs = false)
+                                } finally {
+                                    AirDropBleWake.setShareActive(context, false)
+                                    scanning = false
+                                }
                             }
                         },
                         enabled = !scanning && !busy && state.moduleInstalled,
@@ -604,11 +622,13 @@ private fun AirDropSettingsScreen(
 
                 OrbCard {
                     if (effectivePeers.isEmpty()) {
+                        val listenCh = if (state.awdlEnabled) state.activeChannel else state.channel
+                        val listenFreq = if (state.awdlEnabled) state.activeFreq else state.freq
                         Text(
                             text = if (state.discoverable) {
-                                "Listening on AWDL ch ${state.channel} (${state.freq} MHz). Tap Scan to query AirDrop receivers."
+                                "Listening on AWDL ch $listenCh ($listenFreq MHz). Tap Scan to wake & query AirDrop receivers."
                             } else {
-                                "Enable AirDrop or tap Scan to discover nearby Apple / omdrop devices."
+                                "Enable AirDrop or tap Scan to wake & discover nearby Apple / omdrop devices."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.fgMuted,
@@ -738,9 +758,9 @@ private fun AirDropSettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 listOf(
-                                    44 to "Ch 44 (5 GHz · Fast · Europe/Global)",
+                                    149 to "Ch 149 (5 GHz · Best Apple compat)",
+                                    44 to "Ch 44 (5 GHz · EU/Global)",
                                     6 to "Ch 6 (2.4 GHz · Best Wi-Fi coexist)",
-                                    149 to "Ch 149 (5 GHz · US/FCC only)",
                                 ).forEach { (ch, label) ->
                                     FilterChip(
                                         selected = channelInput == ch,

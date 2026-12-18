@@ -2,7 +2,7 @@
 
 **Native Apple AirDrop (AWDL) on rooted Qualcomm Android phones — stock Wi-Fi firmware, zero `/boot` or `/vendor` modifications, SELinux Enforcing, regular Wi-Fi stays connected.**
 
-This fork extends [`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonline/qualcomm-airdrop) (based on [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop)) for the **Xiaomi 15 Ultra (`xuanyuan`)** on both **HyperOS 4 (`OS4.0.8.0.XOAEUXM`, Android 17)** and **HyperOS 3 (`OS3.0.304.0.WOAEUXM`, Android 16)**, adding **Fast Mode** (solo 5 GHz AWDL with regional Ch 44 EU / Ch 149 US selection and roaming safety), **HyperOS Super Island**, **bidirectional Apple Live Photo ↔ Xiaomi Motion Photo conversion (with audio)**, **Transfer History**, **Mi Share-style transfer cancellation**, and **temp-root-safe** KernelSU/Magisk packaging.
+This fork extends [`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonline/qualcomm-airdrop) (based on [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop)) for the **Xiaomi 15 Ultra (`xuanyuan`)** on **HyperOS 3 & HyperOS 4** (`OS3.0.304.0.WOAEUXM` / `OS4.0.8.0.XOAEUXM`, kernel `6.6.118`), adding **Fast Mode**, **improved AWDL & BLE wake discovery (`v1.9.3`)**, **HyperOS Super Island**, **bidirectional Apple Live Photo ↔ Xiaomi Motion Photo conversion (with audio)**, **Transfer History**, **Mi Share-style transfer cancellation**, and **temp-root-safe** KernelSU/Magisk packaging.
 
 ---
 
@@ -10,8 +10,7 @@ This fork extends [`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonlin
 
 | Device | SoC / Wi-Fi Chip | OS / Kernel | Status | Notes |
 |---|---|---|---|---|
-| **Xiaomi 15 Ultra** (`xuanyuan`, `25010PN30G`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 4 (`OS4.0.8.0.XOAEUXM`, `6.6.118`) | ✅ Ported (Gate 0–2 + Fast Mode + Android 17 verified) | [Release `v1.9.2-xuanyuan`](../../releases/tag/v1.9.2-xuanyuan) — ABI-verified `.ko`, Fast Mode, temp-root safe |
-| **Xiaomi 15 Ultra** (`xuanyuan`, `25010PN30G`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 3 (`OS3.0.304.0.WOAEUXM`, `6.6.118`) | ✅ Working (verified with Apple devices) | [Release `v1.9.2-xuanyuan`](../../releases/tag/v1.9.2-xuanyuan) — ABI-verified `.ko`, concurrent `wlan0` + `awdl0`, Fast Mode |
+| **Xiaomi 15 Ultra** (`xuanyuan`, `25010PN30G`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 4 (`OS4.0.8.0.XOAEUXM`, Android 17) & HyperOS 3 (`OS3.0.304.0.WOAEUXM`, Android 16), kernel `6.6.118` | ✅ Working (Gate 0–2, Fast Mode & Apple transfers verified) | Separate ABI-matched `.ko` zips for OS4 and OS3; shared `v1.9.3` APK & scripts |
 | **Xiaomi 15** (`dada`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 3 (`xiaomi.eu OS3.0.307.0.WOCCNXM`, `6.6.118`) | ✅ Working | Supported by [`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonline/qualcomm-airdrop) |
 | **Motorola Razr 60 Ultra** (`leap_geuw`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.114E`) | Android 15 (`6.6.46`) | ✅ Working | Upstream [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop) |
 | *Your Qualcomm phone* | *WCN6855 / WCN7850 / WCN7851 (`qcacld-3.0`)* | *Android 13–17* | 🧪 Untested | Run Gate 0 below & adapt patches |
@@ -20,11 +19,15 @@ This fork extends [`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonlin
 
 ## Xiaomi 15 Ultra (`xuanyuan`) Highlights
 
-- **ABI-matched RAM-only kernel swaps (`qca_cld3_peach_v2-awdl.ko`):** Built against `xuanyuan`'s `6.6.118` GKI ABIs (`clang r510928`) and `5.2.1.119O` WLAN driver with 100% `Module.symvers` CRC parity (`0` mismatches, `0` unknown symbols):
-  - **HyperOS 4 (`OS4.0.8.0.XOAEUXM`):** kernel `6.6.118-android15-8-g0908354dac1b-ab16143355-4k`, stock `.ko` SHA-256 `d0772e45...` — receipts in [`docs/abi-receipts/xuanyuan-os4/`](docs/abi-receipts/xuanyuan-os4/).
-  - **HyperOS 3 (`OS3.0.304.0.WOAEUXM`):** kernel `6.6.118-android15-8-ge56cf6b09cca-ab15511674-4k`, stock `.ko` SHA-256 `5445fa66...` — receipts in [`docs/abi-receipts/xuanyuan/`](docs/abi-receipts/xuanyuan/).
-- **Fast Mode (~4× faster transfers):** Because AWDL and Wi-Fi share one WCN7851 radio without DBS concurrency, enabling **Fast mode** (`--fast-mode 1` or the app Settings switch) temporarily turns Wi-Fi off, turns mobile data on, and runs AWDL solo on 5 GHz — honoring your chosen 5 GHz channel or auto-selecting **Ch 44** in Europe/ETSI and **Ch 149** in US/FCC/CN when configured to Ch 6. Wi-Fi and mobile data are automatically restored when AirDrop turns Off (and on boot/uninstall if interrupted), and Fast Mode is automatically paused (staying on Wi-Fi + Ch 6) while roaming.
-- **Hardened & temp-root safe:** Loads strictly in RAM (`xiaomi15u-airdrop`) with exact `ro.product.device=xuanyuan`, kernel `vermagic`, and stock `.ko` SHA-256 preflight checks, `AUTO_START=0` / `LOAD_AT_BOOT=0` by default, boot-loop guard, automatic rollback to stock Wi-Fi on failure, and `modules_update/` fallback for non-reboot temp-root flashes.
+- **ABI-matched RAM-only kernel swaps (`qca_cld3_peach_v2-awdl.ko`):** Built against `xuanyuan`'s `6.6.118` GKI ABIs (`clang r510928`, `5.2.1.119O` WLAN driver, identical 584-symbol CRCs across OS3 and OS4 — `0` mismatches, `0` unknown symbols):
+  - `OS4.0.8.0.XOAEUXM` (`6.6.118-android15-8-g0908354dac1b-ab16143355-4k`, stock `.ko` `d0772e45...`, [`docs/abi-receipts/xuanyuan-os4/`](docs/abi-receipts/xuanyuan-os4/))
+  - `OS3.0.304.0.WOAEUXM` (`6.6.118-android15-8-ge56cf6b09cca-ab15511674-4k`, stock `.ko` `5445fa66...`, [`docs/abi-receipts/xuanyuan/`](docs/abi-receipts/xuanyuan/))
+- **Improved discovery reliability (`v1.9.3`):**
+  - Runs `owly standalone --presence fixed` (advertises our channel in all 16 slots, sends mDNS/multicast in any slot instead of only slots 0 and 10, and matches Apple's `MetricFirst` election) with `--reannounce 2` (2 s unsolicited mDNS bursts).
+  - Hardened Apple Continuity BLE wake advertising (`LOW_LATENCY` + `HIGH` TX power in both Share Sheet and Discoverable, immediate start even if background FGS is delayed, automatic restart after Bluetooth Off → On, and amber UI warnings for missing permission / BT off / failures).
+  - Main screen **Scan** now triggers BLE wake and scans for **12 s**; **Share Sheet** uses a two-phase progressive scan (`5 s` quick pass → automatic `+10 s` pass if empty) to cover Apple's ~15 s BLE-wake latency.
+- **Fast Mode (~4× faster transfers):** Because AWDL and Wi-Fi share one WCN7851 radio without DBS concurrency, enabling **Fast mode** (`--fast-mode 1` or the app Settings switch) temporarily turns Wi-Fi off, turns mobile data on, and runs AWDL solo on 5 GHz — honoring your chosen 5 GHz channel (or auto-selecting Ch 44 in EU/ETSI / Ch 149 in US/FCC/CN when configured to Ch 6). Wi-Fi and mobile data are automatically restored when AirDrop turns Off (and on boot/uninstall if interrupted), and Fast Mode pauses (staying on Wi-Fi + Ch 6) while roaming.
+- **Hardened & temp-root safe:** Loads strictly in RAM (`xiaomi15u-airdrop`) with exact `ro.product.device=xuanyuan`, kernel `vermagic`, and stock `.ko` SHA-256 preflight checks, `AUTO_START=0` / `LOAD_AT_BOOT=0` by default, boot-loop guard, automatic rollback to stock Wi-Fi on failure, and `modules_update/` priority over `modules/` for seamless non-reboot temp-root upgrades.
 - **Zero idle battery drain:** `airdropd` runs strictly on demand and exits cleanly when AirDrop is Off (with a 10-minute idle auto-off timer while discoverable); **Auto-restore stock driver** (`--restore-on-off 1`) automatically swaps back to stock `qca_cld3_peach_v2.ko` when turning off or finishing ephemeral share/browse actions.
 - **Native HyperOS Super Island (`miui.focus.param` v3):** Accept/Decline cards, live progress rings, and a **Mi Share-style circular progress-ring `X` cancel button** for sending and receiving.
 - **Bidirectional Live Photo ↔ Motion Photo (with audio):**
@@ -34,15 +37,15 @@ This fork extends [`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonlin
 
 ---
 
-## Install (Xiaomi 15 Ultra `xuanyuan`)
+## Install (Xiaomi 15 Ultra `xuanyuan` — HyperOS 3 & 4)
 
 > **Important:** Pick the zip matching your ROM — `qca_cld3_peach_v2-awdl.ko` is ABI-matched to your exact kernel release and stock Wi-Fi driver. `airdropctl` verifies device, kernel `vermagic`, and stock `.ko` SHA-256 before swapping and refuses to load if your ROM differs.
 
 1. Download the matching module zip from [Releases](../../releases) (verify `SHA256SUMS.txt`):
    - **HyperOS 4 (`OS4.0.8.0.XOAEUXM`):** `xiaomi15u-xuanyuan-airdrop-OS4.0.8.0-k6.6.118-magisk.zip`
    - **HyperOS 3 (`OS3.0.304.0.WOAEUXM`):** `xiaomi15u-xuanyuan-airdrop-OS3.0.304.0-k6.6.118-magisk.zip`
-2. Flash the zip in **KernelSU** or **Magisk** (no reboot required under non-reboot temp root; reboot normally with persistent root). If upgrading over an older copy in `/data/adb/modules/xiaomi15u-airdrop/` without rebooting, remove the old module first.
-3. The zip auto-installs the bundled `xiaomi15u-airdrop.apk` (`v1.9.2`). If your root manager prints `install deferred to next boot`, install `xiaomi15u-airdrop.apk` manually from [Releases](../../releases), then open **AirDrop** and grant **Superuser**, **Notifications**, and **Nearby Devices** permissions.
+2. Flash the zip in **KernelSU** or **Magisk** (no reboot required under non-reboot temp root; reboot normally with persistent root). Starting in `v1.9.3`, `modules_update/` takes priority over `modules/` so temp-root upgrades work immediately without removing the old module first.
+3. The zip auto-installs the bundled `xiaomi15u-airdrop.apk` (`v1.9.3`). If your root manager prints `install deferred to next boot`, install `xiaomi15u-airdrop.apk` manually from [Releases](../../releases), then open **AirDrop** and grant **Superuser**, **Notifications**, and **Nearby Devices** permissions.
 4. *(Optional, for Super Island)* Ensure Focus Notifications / Super Island is allowed for the app if restricted by HyperOS rules.
 5. Add the **AirDrop** Quick Settings tile (*Off*, *Ask*, *Auto-accept*, *Send only*), or control via root CLI:
 
@@ -51,8 +54,8 @@ su -c "airdropctl status"
 su -c "airdropctl preflight"
 su -c "airdropctl test-stock-cycle"
 su -c "airdropctl set-mode ask"
-su -c "airdropctl set-config --channel 6 --speed max --fast-mode 1 --restore-on-off 1"
-su -c "airdropctl browse 10"
+su -c "airdropctl set-config --channel 149 --speed max --fast-mode 1 --restore-on-off 1"
+su -c "airdropctl browse 12"
 su -c "airdropctl send --to 'iPhone' /sdcard/Download/photo.jpg"
 su -c "airdropctl cancel-send"
 su -c "airdropctl cancel-receive"
@@ -61,13 +64,11 @@ su -c "airdropctl fast-restore"
 
 ---
 
-## Verified on Xiaomi 15 Ultra (`xuanyuan`)
+## Verified on Xiaomi 15 Ultra (`xuanyuan`, HyperOS 3 & 4)
 
-- **HyperOS 4 (`OS4.0.8.0.XOAEUXM`, Android 17 / SDK 37):**
-  - Baseline and AWDL `.ko` passed all 13 checks in [`verify_ko_abi.py`](scripts/build/verify_ko_abi.py) (`12,399` `Module.symvers` symbols, `0` CRC mismatches).
-  - Live on-device verification passed: `preflight`, `test-stock-cycle`, Gate 1 baseline `.ko` cycle, Gate 2 concurrent `wlan0` (`192.168.0.145/24`) + `awdlndi0` + `awdlmon0` + `awdl0` (Ch 6), Fast Mode (auto EU Ch 44 / `5220 MHz`, Wi-Fi off while AWDL stayed UP and transmitted) + `--restore-on-off 1` stock recovery (reconnected in 1 s), and Android 17 `am broadcast` / MediaStore / `owly 0.5.0` checks with zero kernel warnings.
-- **HyperOS 3 (`OS3.0.304.0.WOAEUXM`, Android 16 / SDK 36):**
-  - Gate 0–2, SELinux `Enforcing`, `0%` ping loss on `wlan0`, `10×` enable/disable cycles, Fast Mode live test (Ch 44 & Ch 149 + stock restore), and real file sharing with Apple devices verified.
+- **ABI & kernel builds:** Both `OS3.0.304.0.WOAEUXM` (Android 16) and `OS4.0.8.0.XOAEUXM` (Android 17) baseline and AWDL `.ko` modules passed all 13 checks in [`verify_ko_abi.py`](scripts/build/verify_ko_abi.py) (`0` unknown symbols, `0` CRC mismatches).
+- **Live on-device checks (both OS3 & OS4):** `preflight`, `test-stock-cycle`, Gate 1 baseline `.ko` swap, Gate 2 concurrent `wlan0` + `awdlndi0` + `awdlmon0` + `awdl0` (Ch 6, `0%` ping loss), Fast Mode (solo 5 GHz Ch 44 / Ch 149 with Wi-Fi off, AWDL UP & transmitting) + `--restore-on-off 1` stock recovery (reconnected in 1–3 s), Android 17 `am broadcast` / MediaStore / `owly 0.5.0`, and real file sharing with Apple devices (on OS3) all passed with zero kernel warnings or panics.
+- **Discovery fixes (`v1.9.3`):** POSIX `sh -n`, all 9 mocked `dash` tests (including `--presence fixed` and `--reannounce 2`), release APK `apksigner` verification, and OS3/OS4 zip integrity checks all passed.
 
 ---
 
@@ -97,20 +98,17 @@ Inspect the patches directly:
 
 ## Build from Source
 
-**Xiaomi 15 Ultra (`xuanyuan` — HyperOS 4 `OS4.0.8.0.XOAEUXM`, Kernel `6.6.118`):**
+**Xiaomi 15 Ultra (`xuanyuan` — HyperOS 3 & HyperOS 4, Kernel `6.6.118`):**
 
 ```sh
-TARGET_VARIANT=os4 scripts/build/build_xuanyuan_ko.sh       # builds & ABI-verifies OS4 qca_cld3_peach_v2-awdl.ko
-scripts/build/build_xuanyuan_userspace.sh                   # patches omdrop-owl v0.5.0 (0003..0008), builds static owly & release APK
-TARGET_DEVICE=xuanyuan-os4 scripts/build/package_dada_magisk.sh  # assembles OS4 magisk zip
-```
+# 1. Build & ABI-verify the kernel driver (use TARGET_VARIANT=os3 for OS3 or os4 for OS4)
+TARGET_VARIANT=os4 scripts/build/build_xuanyuan_ko.sh
 
-**Xiaomi 15 Ultra (`xuanyuan` — HyperOS 3 `OS3.0.304.0.WOAEUXM`, Kernel `6.6.118`):**
-
-```sh
-scripts/build/build_xuanyuan_ko.sh                          # TARGET_VARIANT=os3 (default)
+# 2. Build shared userspace (static owly v0.5.0 + release APK)
 scripts/build/build_xuanyuan_userspace.sh
-scripts/build/package_xuanyuan_magisk.sh
+
+# 3. Package the matching flashable zip (use TARGET_DEVICE=xuanyuan for OS3 or xuanyuan-os4 for OS4)
+TARGET_DEVICE=xuanyuan-os4 scripts/build/package_dada_magisk.sh
 ```
 
 *(For Xiaomi 15 `dada`, substitute `build_dada_ko.sh`, `build_dada_userspace.sh`, and `package_dada_magisk.sh`.)*

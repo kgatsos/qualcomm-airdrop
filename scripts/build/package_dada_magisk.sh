@@ -20,7 +20,7 @@ case "$TARGET_DEVICE" in
     DEFAULT_KO="$BUILD_OUT/qca_cld3_peach_v2-awdl.ko"
     DEFAULT_APK="$BUILD_OUT/xiaomi15-airdrop.apk"
     DEFAULT_ZIP="$BUILD_OUT/xiaomi15-dada-airdrop-OS3.0.307.0-k6.6.118-magisk.zip"
-    MOD_VERSION="1.9.2-OS3.0.307.0-k6.6.118"
+    MOD_VERSION="1.9.3-OS3.0.307.0-k6.6.118"
     ;;
   xuanyuan)
     MOD_ID="xiaomi15u-airdrop"
@@ -34,7 +34,7 @@ case "$TARGET_DEVICE" in
     DEFAULT_KO="$BUILD_OUT/qca_cld3_peach_v2-awdl.ko"
     DEFAULT_APK="$BUILD_OUT/xiaomi15u-airdrop.apk"
     DEFAULT_ZIP="$BUILD_OUT/xiaomi15u-xuanyuan-airdrop-OS3.0.304.0-k6.6.118-magisk.zip"
-    MOD_VERSION="1.9.2-OS3.0.304.0-k6.6.118"
+    MOD_VERSION="1.9.3-OS3.0.304.0-k6.6.118"
     ;;
   xuanyuan-os4)
     MOD_ID="xiaomi15u-airdrop"
@@ -48,7 +48,7 @@ case "$TARGET_DEVICE" in
     DEFAULT_KO="$BUILD_OUT/qca_cld3_peach_v2-awdl-os4.ko"
     DEFAULT_APK="$BUILD_OUT/xiaomi15u-airdrop.apk"
     DEFAULT_ZIP="$BUILD_OUT/xiaomi15u-xuanyuan-airdrop-OS4.0.8.0-k6.6.118-magisk.zip"
-    MOD_VERSION="1.9.2-OS4.0.8.0-k6.6.118"
+    MOD_VERSION="1.9.3-OS4.0.8.0-k6.6.118"
     ;;
   *)
     echo "ERROR: Unsupported TARGET_DEVICE '$TARGET_DEVICE' (expected dada, xuanyuan, or xuanyuan-os4)" >&2
@@ -85,7 +85,7 @@ cat > "$STAGE_DIR/module.prop" <<EOF
 id=$MOD_ID
 name=$MARKET_NAME ($TARGET_DEVICE_PROP) - Native AirDrop (AWDL / owly) [hardened]
 version=$MOD_VERSION
-versionCode=192
+versionCode=193
 author=Th0rgal ($MARKET_NAME port, hardened)
 description=RAM-only concurrent AWDL driver + owly AirDrop daemon for $MARKET_NAME ($TARGET_ROM, kernel $TARGET_KVER_PREFIX). Root-only control, preflight checks, auto-rollback to stock Wi-Fi, boot-loop guard. Driver is not swapped at boot unless enabled. Zero /vendor or /boot edits.
 EOF

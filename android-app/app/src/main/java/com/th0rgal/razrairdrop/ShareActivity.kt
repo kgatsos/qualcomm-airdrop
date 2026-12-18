@@ -1,6 +1,8 @@
 package com.th0rgal.razrairdrop
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
@@ -11,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -64,9 +68,24 @@ class ShareActivity : ComponentActivity() {
     /** True while a service-owned transfer is in-flight (don't clean up on destroy). */
     private var transferHandedOff = false
 
+    private val btPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            AirDropBleWake.setShareActive(applicationContext, true)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AirDropController.attach(applicationContext)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            btPermLauncher.launch(Manifest.permission.BLUETOOTH_ADVERTISE)
+        }
 
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode =
@@ -256,6 +275,7 @@ private fun ShareSheetScreen(
     var peers by remember { mutableStateOf<List<AirDropPeer>>(emptyList()) }
     var scanning by remember { mutableStateOf(true) }
     var statusMessage by remember { mutableStateOf("Starting AWDL radio & scanning\u2026") }
+    val bleStatus by AirDropBleWake.statusFlow.collectAsState()
 
     // Per-share Live Photo toggle (shown only when a Motion Photo is detected in the shared files)
     var motionPhotoCount by remember { mutableStateOf(0) }
@@ -270,6 +290,7 @@ private fun ShareSheetScreen(
         scope.launch {
             scanning = true
             statusMessage = "Scanning for nearby AirDrop devices\u2026"
+            AirDropBleWake.setShareActive(context, true)
             val state = AirDropController.ensureRadio()
             AirDropBleWake.setDiscoverableActive(context, state.discoverable)
             if (!state.moduleInstalled || !state.rootAvailable) {
@@ -277,7 +298,15 @@ private fun ShareSheetScreen(
                 scanning = false
                 return@launch
             }
-            val (found, err) = AirDropController.browse(5)
+            // Two-phase progressive scan: 5s quick pass for awake devices, followed by a 10s
+            // extended pass (~15s total) if nothing answered yet so sleeping iPhones finish BLE wake.
+            var (found, err) = AirDropController.browse(5)
+            if (found.isEmpty() && err == null) {
+                statusMessage = "Waking nearby Apple devices\u2026"
+                val retry = AirDropController.browse(10)
+                found = retry.first
+                err = retry.second
+            }
             peers = found
             peerStates = found.associate { it.id to PeerState.IDLE }
             statusMessage = when {
@@ -385,6 +414,18 @@ private fun ShareSheetScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
+
+                val shareBleWarn = AirDropBleWake.warningMessage(bleStatus)
+                if (shareBleWarn != null) {
+                    Text(
+                        text = shareBleWarn,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.amber,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
 
                 if (motionPhotoCount > 0) {
                     Surface(

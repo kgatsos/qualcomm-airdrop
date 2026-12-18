@@ -70,8 +70,9 @@ set_perm "$MODPATH/bin/airdropd" 0 0 0755
 
 TARGET_CTL="/data/adb/modules/$MODID/bin/airdropctl"
 LINK_CTL="$TARGET_CTL"
-if [ ! -e "$TARGET_CTL" ] && [ -x "$MODPATH/bin/airdropctl" ]; then
-  # Fresh install before reboot (e.g. KernelSU temp root): point to staged copy until reboot promotes it.
+if [ -x "$MODPATH/bin/airdropctl" ]; then
+  # Point to the newly staged copy for non-reboot temp-root installs/upgrades;
+  # service.sh updates the symlink to /data/adb/modules/$MODID at boot.
   LINK_CTL="$MODPATH/bin/airdropctl"
 fi
 if [ -d /data/adb/ksu/bin ]; then

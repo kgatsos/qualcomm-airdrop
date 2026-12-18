@@ -19,10 +19,10 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd)"
 MODDIR="$(cd "${SCRIPT_DIR:-.}/.." 2>/dev/null && pwd)"
 if [ ! -f "$MODDIR/module.prop" ]; then
   for _cand_mod in \
-    /data/adb/modules/xiaomi15u-airdrop \
-    /data/adb/modules/xiaomi15-airdrop \
     /data/adb/modules_update/xiaomi15u-airdrop \
-    /data/adb/modules_update/xiaomi15-airdrop; do
+    /data/adb/modules/xiaomi15u-airdrop \
+    /data/adb/modules_update/xiaomi15-airdrop \
+    /data/adb/modules/xiaomi15-airdrop; do
     if [ -f "$_cand_mod/module.prop" ]; then
       MODDIR="$_cand_mod"
       break
@@ -724,6 +724,7 @@ radio_up() {
         --monitor awdlmon0 \
         --tap awdl0 \
         --channel "$use_chan" \
+        --presence fixed \
         --mac "$AWDL_MAC" \
         --name "$DEVICE_NAME" \
         --peers-file "$PEERS_FILE" \
@@ -784,6 +785,7 @@ start_receiver() {
         --iface awdl0 \
         --name "$DEVICE_NAME" \
         --dir "$DOWNLOAD_DIR" \
+        --reannounce 2 \
         --accept \
         </dev/null >> "$RUN_DIR/receive.log" 2>&1 &
     echo $! > "$RUN_DIR/receive.pid"
@@ -802,6 +804,7 @@ start_receiver() {
         --iface awdl0 \
         --name "$DEVICE_NAME" \
         --dir "$DOWNLOAD_DIR" \
+        --reannounce 2 \
         < "$RUN_DIR/receive.in" \
         >> "$RUN_DIR/receive.log" 2>&1 &
     echo $! > "$RUN_DIR/receive.pid"
