@@ -3,11 +3,119 @@ package com.th0rgal.razrairdrop
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/** Computes smoothed live transfer speed (KB/s or MB/s), ETA, and final average speed. */
+internal object TransferSpeedTracker {
+    private data class Sample(
+        val startMs: Long,
+        val startBytes: Long,
+        var lastMs: Long,
+        var lastBytes: Long,
+        var emaBps: Double,
+    )
+
+    private const val STALE_MS = 3_600_000L
+    private val active = ConcurrentHashMap<String, Sample>()
+
+    private fun pruneStale(now: Long) {
+        if (active.size < 4) return
+        val it = active.entries.iterator()
+        while (it.hasNext()) {
+            if (now - it.next().value.lastMs > STALE_MS) it.remove()
+        }
+    }
+
+    fun markStart(key: String) {
+        val now = SystemClock.elapsedRealtime()
+        pruneStale(now)
+        active[key] = Sample(now, 0L, now, 0L, 0.0)
+    }
+
+    fun formatSpeed(bps: Double): String = when {
+        bps >= 10.0 * 1024 * 1024 -> String.format(Locale.US, "%.1f MB/s", bps / (1024.0 * 1024.0))
+        bps >= 1024.0 * 1024.0 -> String.format(Locale.US, "%.2f MB/s", bps / (1024.0 * 1024.0))
+        bps >= 1024.0 -> String.format(Locale.US, "%.0f KB/s", bps / 1024.0)
+        else -> ""
+    }
+
+    private fun formatEta(remainingBytes: Long, bps: Double): String {
+        if (remainingBytes <= 0L || bps < 1024.0) return ""
+        val secs = (remainingBytes / bps).toLong().coerceAtLeast(1L)
+        return when {
+            secs < 60L -> "${secs}s left"
+            secs < 3600L -> "${secs / 60L}m ${secs % 60L}s left"
+            else -> ""
+        }
+    }
+
+    fun enrichProgressDetail(key: String, baseDetail: String, bytes: Long, total: Long): String {
+        val now = SystemClock.elapsedRealtime()
+        if (bytes <= 0L) {
+            pruneStale(now)
+            active.putIfAbsent(key, Sample(now, 0L, now, 0L, 0.0))
+            return baseDetail
+        }
+        pruneStale(now)
+        val s = active.compute(key) { _, prev ->
+            if (prev == null || bytes < prev.lastBytes) {
+                Sample(now, bytes, now, bytes, 0.0)
+            } else {
+                val dtMs = now - prev.lastMs
+                val dBytes = bytes - prev.lastBytes
+                if (dtMs >= 250L && dBytes > 0L) {
+                    val inst = (dBytes * 1000.0) / dtMs.toDouble()
+                    prev.emaBps = if (prev.emaBps > 0.0) 0.35 * inst + 0.65 * prev.emaBps else inst
+                    prev.lastMs = now
+                    prev.lastBytes = bytes
+                }
+                prev
+            }
+        } ?: return baseDetail
+
+        val elapsedMs = now - s.startMs
+        val overallBps = if (elapsedMs >= 300L && bytes > s.startBytes) {
+            ((bytes - s.startBytes) * 1000.0) / elapsedMs.toDouble()
+        } else {
+            0.0
+        }
+        val bps = if (s.emaBps > 0.0) s.emaBps else overallBps
+        val speed = formatSpeed(bps)
+        if (speed.isBlank()) return baseDetail
+        val eta = if (total > bytes) formatEta(total - bytes, bps) else ""
+        return buildString {
+            if (baseDetail.isNotBlank()) {
+                append(baseDetail)
+                append(" · ")
+            }
+            append(speed)
+            if (eta.isNotBlank()) {
+                append(" · ")
+                append(eta)
+            }
+        }
+    }
+
+    fun finishAvgSpeed(key: String, finalBytes: Long): String {
+        val s = active.remove(key) ?: return ""
+        val elapsedMs = SystemClock.elapsedRealtime() - s.startMs
+        val moved = (maxOf(finalBytes, s.lastBytes) - s.startBytes).coerceAtLeast(0L)
+        if (elapsedMs < 200L || moved < 4096L) return ""
+        val avg = formatSpeed((moved * 1000.0) / elapsedMs.toDouble())
+        return if (avg.isNotBlank()) "Avg $avg" else ""
+    }
+
+    fun clear(key: String) {
+        active.remove(key)
+    }
+}
 
 /**
  * Receives state / incoming-request / transfer-progress events from the root
@@ -188,37 +296,40 @@ class AirDropBroadcastReceiver : BroadcastReceiver() {
         when (stage) {
             "transfer" -> {
                 if (suppressedByCancel) return
+                val liveDetail = TransferSpeedTracker.enrichProgressDetail(id, detail, bytes, total)
                 HistoryStore.upsert(ctx, id, ::create) {
-                    it.copy(status = HistoryEntry.Status.ACTIVE, progress = progress, bytes = bytes, total = total, detail = detail)
+                    it.copy(status = HistoryEntry.Status.ACTIVE, progress = progress, bytes = bytes, total = total, detail = liveDetail)
                 }
                 // Same live island + progress in Ask and Auto-accept mode.
-                AirDropIsland.showReceiving(ctx, sender, file, progress, detail)
+                AirDropIsland.showReceiving(ctx, sender, file, progress, liveDetail)
             }
             "done" -> {
                 val paths = intent.getStringExtra("paths").orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
                 val files = paths.map { p -> HistoryFile(File(p).name, p, runCatching { File(p).length() }.getOrDefault(0L)) }
+                val avgSpeed = TransferSpeedTracker.finishAvgSpeed(id, maxOf(bytes, total))
                 HistoryStore.upsert(ctx, id, ::create) {
                     it.copy(
                         status = HistoryEntry.Status.DONE, progress = 100,
                         files = files.ifEmpty { it.files },
                         title = files.firstOrNull()?.name ?: it.title,
-                        bytes = maxOf(bytes, it.bytes), total = maxOf(bytes, it.total), detail = "",
+                        bytes = maxOf(bytes, it.bytes), total = maxOf(bytes, it.total), detail = avgSpeed,
                     )
                 }
-                AirDropIsland.showReceived(ctx, sender, file, ok = true)
+                AirDropIsland.showReceived(ctx, sender, file, ok = true, detail = avgSpeed)
                 if (MotionPhotoConverter.mightContainLivePhoto(ctx, paths, id)) {
                     val pending = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
                             val res = MotionPhotoConverter.convertReceived(ctx, paths, id)
                             if (res != null && res.convertedFiles.isNotEmpty()) {
+                                val mpDetail = if (avgSpeed.isNotBlank()) "Motion Photo · $avgSpeed" else "Motion Photo"
                                 HistoryStore.upsert(ctx, id, ::create) {
                                     it.copy(
                                         status = HistoryEntry.Status.DONE,
                                         progress = 100,
                                         files = res.convertedFiles,
                                         title = res.convertedFiles.firstOrNull()?.name ?: it.title,
-                                        detail = "Motion Photo",
+                                        detail = mpDetail,
                                     )
                                 }
                                 res.consumedPartnerId?.let { partnerId ->
@@ -232,6 +343,7 @@ class AirDropBroadcastReceiver : BroadcastReceiver() {
                 }
             }
             "failed" -> {
+                TransferSpeedTracker.clear(id)
                 if (suppressedByCancel) {
                     AirDropIsland.hideReceive(ctx)
                     return
@@ -240,6 +352,7 @@ class AirDropBroadcastReceiver : BroadcastReceiver() {
                 AirDropIsland.showReceived(ctx, sender, file, ok = false, detail = detail)
             }
             "withdrawn", "declined", "cancelled" -> {
+                TransferSpeedTracker.clear(id)
                 HistoryStore.get(ctx, id)?.let {
                     HistoryStore.upsert(ctx, id, ::create) { e ->
                         e.copy(status = HistoryEntry.Status.CANCELLED, detail = if (stage == "cancelled") "" else stage)
@@ -247,7 +360,10 @@ class AirDropBroadcastReceiver : BroadcastReceiver() {
                 }
                 AirDropIsland.hideReceive(ctx)
             }
-            else -> AirDropIsland.hideReceive(ctx)
+            else -> {
+                TransferSpeedTracker.clear(id)
+                AirDropIsland.hideReceive(ctx)
+            }
         }
     }
 
@@ -262,32 +378,48 @@ class AirDropBroadcastReceiver : BroadcastReceiver() {
         val bytes = intent.getLongExtra("bytes", 0L)
         val total = intent.getLongExtra("total", 0L)
         Log.i(TAG, "Send: stage=$stage peer=$peer pct=$progress $bytes/$total")
+        val entry = HistoryStore.latestActiveOutgoing(ctx)
+        val speedKey = entry?.id ?: "out-active"
         if (stage == "cancelled" || AirDropTransferService.cancelRequested) {
-            HistoryStore.latestActiveOutgoing(ctx)?.let { HistoryStore.markCancelled(ctx, it.id) }
+            TransferSpeedTracker.clear(speedKey)
+            entry?.let { HistoryStore.markCancelled(ctx, it.id) }
             AirDropIsland.hideSend(ctx)
             return
         }
-        val entry = HistoryStore.latestActiveOutgoing(ctx)
+        val liveDetail = when (stage) {
+            "preparing" -> {
+                TransferSpeedTracker.clear(speedKey)
+                "Looking for device…"
+            }
+            "asking" -> {
+                TransferSpeedTracker.clear(speedKey)
+                "Waiting for acceptance…"
+            }
+            "sending" -> TransferSpeedTracker.enrichProgressDetail(speedKey, detail, bytes, total)
+            "done" -> TransferSpeedTracker.finishAvgSpeed(speedKey, maxOf(bytes, total))
+            "failed", "declined" -> {
+                TransferSpeedTracker.clear(speedKey)
+                detail
+            }
+            else -> detail
+        }
         if (entry != null) {
             HistoryStore.upsert(ctx, entry.id, { entry }) {
                 it.copy(
                     peer = peer.ifBlank { it.peer },
                     progress = if (stage == "done") 100 else progress,
-                    bytes = bytes, total = total,
-                    detail = when (stage) {
-                        "preparing" -> "Looking for device…"
-                        "asking" -> "Waiting for acceptance…"
-                        else -> detail
-                    },
+                    bytes = maxOf(bytes, it.bytes),
+                    total = maxOf(total, it.total),
+                    detail = liveDetail,
                 )
             }
         }
         // While the send service runs, keep its foreground notification (and island) live.
         if (AirDropTransferService.isRunning) {
             when (stage) {
-                "preparing" -> AirDropIsland.updateSending(ctx, peer, file, -1, "Looking for device…")
-                "asking" -> AirDropIsland.updateSending(ctx, peer, file, -1, "Waiting for acceptance…")
-                "sending" -> AirDropIsland.updateSending(ctx, peer, file, progress, detail)
+                "preparing" -> AirDropIsland.updateSending(ctx, peer, file, -1, liveDetail)
+                "asking" -> AirDropIsland.updateSending(ctx, peer, file, -1, liveDetail)
+                "sending" -> AirDropIsland.updateSending(ctx, peer, file, progress, liveDetail)
                 else -> Unit // final state is posted by the service when owly returns
             }
         }

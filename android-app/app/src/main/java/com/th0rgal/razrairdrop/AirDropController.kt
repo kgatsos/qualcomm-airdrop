@@ -93,6 +93,9 @@ data class AirDropState(
     val restoreOnOff: Boolean = false,
     val fastMode: Boolean = false,
     val fastState: String = "off",
+    val autoOffSecs: Int = 600,
+    val turboRadio: Boolean = false,
+    val awdlBw: Int = 20,
     val speedProfile: String = "max",
     val pendingRequest: String = "",
     val lastError: String = "",
@@ -260,8 +263,12 @@ object AirDropController {
         autoStart: Boolean,
         restoreOnOff: Boolean = false,
         fastMode: Boolean = false,
+        autoOffSecs: Int = 600,
+        turboRadio: Boolean = false,
+        awdlBw: Int = 20,
         context: Context? = null,
     ): AirDropState {
+        val safeBw = if (awdlBw == 40 || awdlBw == 80) awdlBw else 20
         val cmd = buildString {
             append("set-config")
             append(" --name ").append(shellQuote(deviceName.trim().ifBlank { defaultDeviceName() }))
@@ -271,6 +278,9 @@ object AirDropController {
             append(" --auto-start ").append(if (autoStart) "1" else "0")
             append(" --restore-on-off ").append(if (restoreOnOff) "1" else "0")
             append(" --fast-mode ").append(if (fastMode) "1" else "0")
+            append(" --auto-off ").append(autoOffSecs.coerceAtLeast(0))
+            append(" --turbo-radio ").append(if (turboRadio) "1" else "0")
+            append(" --bw ").append(safeBw)
         }
         val res = runCtl(cmd, timeoutMs = 120_000L)
         context?.let { requestTileSync(it) }
@@ -543,6 +553,9 @@ object AirDropController {
             restoreOnOff = obj.optBoolean("restore_on_off", false),
             fastMode = obj.optBoolean("fast_mode", false),
             fastState = obj.optString("fast_state", "off"),
+            autoOffSecs = obj.optInt("auto_off_secs", 600),
+            turboRadio = obj.optBoolean("turbo_radio", false),
+            awdlBw = obj.optInt("awdl_bw", 20),
             speedProfile = obj.optString("speed_profile", "max"),
             pendingRequest = obj.optString("pending_request", ""),
             lastError = obj.optString("last_error", ""),

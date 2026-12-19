@@ -1,8 +1,363 @@
 diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
-index 821808a..ace98e7 100644
+index 821808a..b114744 100644
 --- a/crates/owly-airdrop/src/driver/sender.rs
 +++ b/crates/owly-airdrop/src/driver/sender.rs
-@@ -288,9 +288,10 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer,
+@@ -20,7 +20,7 @@ use tokio_rustls::TlsConnector;
+ use tokio_rustls::client::TlsStream;
+ 
+ use super::tls::{self, Identity};
+-use crate::proto::archive::compress::{Compressor, Encoder};
++use crate::proto::archive::compress::{Compressor, DVZIP_PIECE, Encoder};
+ use crate::proto::archive::cpio::{self, Entry};
+ use crate::proto::archive::extract::RelPath;
+ use crate::proto::mdns::{SUPPORTS_DVZIP, SUPPORTS_MIXED_TYPES, SUPPORTS_PIPELINING};
+@@ -115,21 +115,20 @@ impl Sender {
+         events: Option<mpsc::UnboundedSender<Event>>,
+     ) -> io::Result<Outcome> {
+         let compressor = compressor(receiver_flags);
+-        let (offer, archive) = match payload {
++        let (offer, mut archive) = match payload {
+             Payload::Urls(urls) => (Offer::Urls(urls.clone()), None),
+             Payload::Files(paths) => {
+                 let paths = paths.clone();
+-                let (offer, file, len) =
+-                    tokio::task::spawn_blocking(move || prepare(&paths, compressor))
++                let (offer, body) =
++                    tokio::task::spawn_blocking(move || prepare_upload(&paths, compressor))
+                         .await
+                         .map_err(io::Error::other)??;
+-                (offer, Some((file, len)))
++                (offer, Some(body))
+             }
+         };
+         let transfer_id = uuid_v4()?;
+-        let body = archive.as_ref().map(|(_, len)| (compressor, *len));
++        let body = archive.as_ref().map(|b| (compressor, b.encoded_len()));
+         let mut transfer = Transfer::new(&self.config, &transfer_id, &offer, body);
+-        let mut archive = archive.map(|(file, _)| tokio::fs::File::from_std(file));
+ 
+         let mut tls = self.connect(addr).await?;
+         let mut buf = vec![0; 64 << 10]; // UP-PERF-1: bumped from 16 KiB
+@@ -152,8 +151,16 @@ impl Sender {
+                         }
+                     }
+                     Action::SendUpload(head) => {
+-                        let file = archive.as_mut().expect("a file share has an archive");
+-                        match upload(&mut tls, &head, file, events.as_ref()).await {
++                        let body = archive.as_mut().expect("a file share has an archive");
++                        let res = match body {
++                            UploadBody::Spool { file, .. } => {
++                                upload(&mut tls, &head, file, events.as_ref()).await
++                            }
++                            UploadBody::DvZipStored(plan) => {
++                                upload_dvzip_stored(&mut tls, &head, plan, events.as_ref()).await
++                            }
++                        };
++                        match res {
+                             Ok(()) => transfer.upload_sent(),
+                             Err(e) => {
+                                 // The receiver may have refused and closed;
+@@ -228,6 +235,299 @@ async fn upload<S: AsyncWriteExt + Unpin>(
+     Ok(())
+ }
+ 
++/// DVZ-1: top bit of the 4-byte BE chunk length marks a raw stored chunk.
++const DVZIP_STORED_FLAG: u32 = 0x8000_0000;
++
++enum UploadBody {
++    Spool {
++        file: tokio::fs::File,
++        len: u64,
++    },
++    DvZipStored(DvZipStoredPlan),
++}
++
++impl UploadBody {
++    fn encoded_len(&self) -> u64 {
++        match self {
++            UploadBody::Spool { len, .. } => *len,
++            UploadBody::DvZipStored(plan) => plan.encoded_len,
++        }
++    }
++}
++
++struct StreamItem {
++    header: Vec<u8>,
++    file: Option<(PathBuf, u64)>,
++}
++
++struct DvZipStoredPlan {
++    items: Vec<StreamItem>,
++    trailer: Vec<u8>,
++    encoded_len: u64,
++}
++
++fn prepare_upload(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer, UploadBody)> {
++    if compressor == Compressor::DvZip && compression_for_paths(paths) == Compression::none() {
++        let (offer, plan) = prepare_dvzip_stored(paths)?;
++        return Ok((offer, UploadBody::DvZipStored(plan)));
++    }
++    let (offer, file, len) = prepare(paths, compressor)?;
++    Ok((
++        offer,
++        UploadBody::Spool {
++            file: tokio::fs::File::from_std(file),
++            len,
++        },
++    ))
++}
++
++fn plan_tree(
++    path: &Path,
++    name: &str,
++    ino: &mut u32,
++    items: &mut Vec<StreamItem>,
++    raw_len: &mut u64,
++) -> io::Result<u64> {
++    let mut dir = dir_entry(name, mtime(&std::fs::metadata(path)?));
++    dir.ino = *ino;
++    *ino += 1;
++    let hdr = cpio::odc_header(&dir);
++    *raw_len = raw_len.saturating_add(hdr.len() as u64);
++    items.push(StreamItem {
++        header: hdr,
++        file: None,
++    });
++
++    let mut children: Vec<_> = std::fs::read_dir(path)?.collect::<Result<_, _>>()?;
++    children.sort_by_key(|c| c.file_name());
++    let mut total = 0u64;
++    for child in children {
++        let Some(child_name) = child.file_name().to_str().map(String::from) else {
++            continue;
++        };
++        if RelPath::file_name(&child_name).is_err() {
++            continue;
++        }
++        let meta = std::fs::symlink_metadata(child.path())?;
++        let child_path = format!("{name}/{child_name}");
++        if meta.is_dir() {
++            total += plan_tree(&child.path(), &child_path, ino, items, raw_len)?;
++        } else if meta.is_file() {
++            if meta.len() > cpio::ODC_MAX_SIZE {
++                return Err(invalid(format!(
++                    "{} is too large for an archive",
++                    child.path().display()
++                )));
++            }
++            let mut fe = file_entry(&child_path, meta.len(), *ino, mtime(&meta));
++            fe.ino = *ino;
++            *ino += 1;
++            let hdr = cpio::odc_header(&fe);
++            *raw_len = raw_len
++                .saturating_add(hdr.len() as u64)
++                .saturating_add(meta.len());
++            items.push(StreamItem {
++                header: hdr,
++                file: Some((child.path(), meta.len())),
++            });
++            total += meta.len();
++        }
++    }
++    Ok(total)
++}
++
++/// Plans a zero-spool DVZip STORED stream (`DVZ-1`) with exact `Content-Length`
++/// so `/Ask` goes out immediately without copying large media files to a temp file.
++fn prepare_dvzip_stored(paths: &[PathBuf]) -> io::Result<(Offer, DvZipStoredPlan)> {
++    let mut named = Vec::new();
++    for path in paths {
++        let name = path
++            .file_name()
++            .and_then(|n| n.to_str())
++            .ok_or_else(|| invalid(format!("{} has no UTF-8 file name", path.display())))?;
++        RelPath::file_name(name).map_err(|e| invalid(e.to_string()))?;
++        if named.iter().any(|(n, _): &(String, PathBuf)| n == name) {
++            return Err(invalid(format!("two items are called {name}")));
++        }
++        named.push((name.to_string(), path.clone()));
++    }
++    if named.is_empty() {
++        return Err(invalid("nothing to send".into()));
++    }
++
++    let mut ino = 1u32;
++    let mut items = Vec::new();
++    let mut raw_len = 0u64;
++
++    // UP-2a: root '.' entry first.
++    let mut root = dir_entry(".", mtime(&std::fs::metadata(&named[0].1)?));
++    root.ino = ino;
++    ino += 1;
++    let root_hdr = cpio::odc_header(&root);
++    raw_len = raw_len.saturating_add(root_hdr.len() as u64);
++    items.push(StreamItem {
++        header: root_hdr,
++        file: None,
++    });
++
++    let mut files = Vec::new();
++    for (name, path) in &named {
++        let meta = std::fs::metadata(path)?;
++        let size = if meta.is_dir() {
++            plan_tree(path, &format!("./{name}"), &mut ino, &mut items, &mut raw_len)?
++        } else if meta.is_file() {
++            if meta.len() > cpio::ODC_MAX_SIZE {
++                return Err(invalid(format!(
++                    "{} is too large for an archive",
++                    path.display()
++                )));
++            }
++            let mut fe = file_entry(&format!("./{name}"), meta.len(), ino, mtime(&meta));
++            fe.ino = ino;
++            ino += 1;
++            let hdr = cpio::odc_header(&fe);
++            raw_len = raw_len
++                .saturating_add(hdr.len() as u64)
++                .saturating_add(meta.len());
++            items.push(StreamItem {
++                header: hdr,
++                file: Some((path.clone(), meta.len())),
++            });
++            meta.len()
++        } else {
++            return Err(invalid(format!(
++                "{} isn't a file or directory",
++                path.display()
++            )));
++        };
++        files.push(AskFile {
++            name: name.clone(),
++            file_type: sender::uti(name, meta.is_dir()).into(),
++            size: Some(size),
++            bom_path: format!("./{name}"),
++            is_directory: meta.is_dir(),
++        });
++    }
++
++    let trailer = cpio::odc_trailer();
++    raw_len = raw_len.saturating_add(trailer.len() as u64);
++    let chunks = raw_len.div_ceil(DVZIP_PIECE as u64);
++    let encoded_len = raw_len.saturating_add(chunks.saturating_mul(4));
++
++    Ok((
++        Offer::Files(files),
++        DvZipStoredPlan {
++            items,
++            trailer,
++            encoded_len,
++        },
++    ))
++}
++
++async fn flush_dvzip_piece<S: AsyncWriteExt + Unpin>(
++    stream: &mut S,
++    piece: &mut Vec<u8>,
++    sent: &mut u64,
++    total: u64,
++    events: Option<&mpsc::UnboundedSender<Event>>,
++) -> io::Result<()> {
++    if piece.len() <= 4 {
++        return Ok(());
++    }
++    let payload_len = (piece.len() - 4) as u32;
++    piece[..4].copy_from_slice(&(payload_len | DVZIP_STORED_FLAG).to_be_bytes());
++    write(stream, piece).await?;
++    *sent += piece.len() as u64;
++    piece.truncate(4);
++    if let Some(events) = events {
++        let _ = events.send(Event::Progress(Progress { sent: *sent, total }));
++    }
++    Ok(())
++}
++
++async fn push_dvzip_bytes<S: AsyncWriteExt + Unpin>(
++    stream: &mut S,
++    piece: &mut Vec<u8>,
++    mut data: &[u8],
++    sent: &mut u64,
++    total: u64,
++    events: Option<&mpsc::UnboundedSender<Event>>,
++) -> io::Result<()> {
++    while !data.is_empty() {
++        let room = (4 + DVZIP_PIECE) - piece.len();
++        let take = data.len().min(room);
++        piece.extend_from_slice(&data[..take]);
++        data = &data[take..];
++        if piece.len() == 4 + DVZIP_PIECE {
++            flush_dvzip_piece(stream, piece, sent, total, events).await?;
++        }
++    }
++    Ok(())
++}
++
++async fn upload_dvzip_stored<S: AsyncWriteExt + Unpin>(
++    stream: &mut S,
++    head: &[u8],
++    plan: &DvZipStoredPlan,
++    events: Option<&mpsc::UnboundedSender<Event>>,
++) -> io::Result<()> {
++    write(stream, head).await?;
++    let mut piece = Vec::with_capacity(4 + DVZIP_PIECE);
++    piece.extend_from_slice(&[0u8; 4]);
++    let mut read_buf = vec![0u8; DVZIP_PIECE];
++    let mut sent = 0u64;
++
++    for item in &plan.items {
++        push_dvzip_bytes(
++            stream,
++            &mut piece,
++            &item.header,
++            &mut sent,
++            plan.encoded_len,
++            events,
++        )
++        .await?;
++        if let Some((path, expected_len)) = &item.file {
++            let mut file = tokio::fs::File::open(path).await?;
++            let mut left = *expected_len;
++            while left > 0 {
++                let room = (4 + DVZIP_PIECE) - piece.len();
++                let want = (left as usize).min(room).min(read_buf.len());
++                let n = file.read(&mut read_buf[..want]).await?;
++                if n == 0 {
++                    return Err(io::Error::new(
++                        io::ErrorKind::UnexpectedEof,
++                        "file shrank while streaming",
++                    ));
++                }
++                left -= n as u64;
++                push_dvzip_bytes(
++                    stream,
++                    &mut piece,
++                    &read_buf[..n],
++                    &mut sent,
++                    plan.encoded_len,
++                    events,
++                )
++                .await?;
++            }
++        }
++    }
++
++    push_dvzip_bytes(
++        stream,
++        &mut piece,
++        &plan.trailer,
++        &mut sent,
++        plan.encoded_len,
++        events,
++    )
++    .await?;
++    flush_dvzip_piece(stream, &mut piece, &mut sent, plan.encoded_len, events).await?;
++    debug_assert_eq!(sent, plan.encoded_len);
++    Ok(())
++}
++
+ /// Writes and flushes `bytes`, failing if the receiver stalls.
+ async fn write<S: AsyncWriteExt + Unpin>(stream: &mut S, bytes: &[u8]) -> io::Result<()> {
+     let written = async {
+@@ -288,9 +588,10 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer,
          return Err(invalid("nothing to send".into()));
      }
  
@@ -14,7 +369,7 @@ index 821808a..ace98e7 100644
          out: io::BufWriter::new(&mut spool),
          ino: 1,
      };
-@@ -327,6 +328,89 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer,
+@@ -327,6 +628,88 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer,
      Ok((Offer::Files(files), spool, len))
  }
  
@@ -86,9 +441,8 @@ index 821808a..ace98e7 100644
 +    }
 +}
 +
-+/// Skip deflate work (stored RFC 1951 blocks) when >=90% of the payload bytes
-+/// are already-compressed media/archives (e.g., JPEG/HEIC/MP4/MOV or .pvt
-+/// Live Photo bundles).
++/// Skip deflate work (and use zero-spool DVZip STORED streaming) when >=90% of
++/// the payload bytes are already-compressed media/archives.
 +fn compression_for_paths(paths: &[PathBuf]) -> Compression {
 +    let (mut compressed, mut total) = (0u64, 0u64);
 +    for path in paths {
@@ -104,35 +458,16 @@ index 821808a..ace98e7 100644
  fn invalid(message: String) -> io::Error {
      io::Error::new(io::ErrorKind::InvalidInput, message)
  }
-@@ -474,4 +558,43 @@ mod tests {
+@@ -474,4 +857,118 @@ mod tests {
          assert_eq!(compressor(0), Compressor::DvZip);
          assert_eq!(compressor(0x001), Compressor::DvZip);
      }
 +
-+    #[test]
-+    fn skips_deflate_for_already_compressed_media_and_roundtrips() {
++    #[tokio::test]
++    async fn streams_dvzip_stored_chunks_matching_spooled_archive_and_handles_gzip() {
 +        use crate::proto::archive::compress::Decoder;
 +
-+        let dir = tempfile::tempdir().unwrap();
-+        let jpg = dir.path().join("photo.JPG");
-+        let txt = dir.path().join("notes.txt");
-+        let pvt = dir.path().join("live.pvt");
-+        std::fs::create_dir(&pvt).unwrap();
-+        let data: Vec<u8> = (0u32..200_000).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
-+        std::fs::write(&jpg, &data).unwrap();
-+        std::fs::write(&txt, b"hello world ".repeat(100)).unwrap();
-+        std::fs::write(pvt.join("IMG_0001.heic"), &data).unwrap();
-+        std::fs::write(pvt.join("metadata.plist"), b"plist").unwrap();
-+
-+        assert_eq!(compression_for_paths(&[jpg.clone()]), Compression::none());
-+        assert_eq!(compression_for_paths(&[pvt]), Compression::none());
-+        assert_eq!(compression_for_paths(&[txt]), Compression::fast());
-+
-+        for kind in [Compressor::DvZip, Compressor::Gzip] {
-+            let (_offer, mut spool, len) = prepare(&[jpg.clone()], kind).unwrap();
-+            assert!(len > 0);
-+            let mut raw = Vec::new();
-+            spool.read_to_end(&mut raw).unwrap();
++        fn decode_all(kind: Compressor, raw: &[u8]) -> Vec<u8> {
 +            let mut dec = Decoder::new(kind, 4 << 20);
 +            let mut out = vec![0u8; 64 << 10];
 +            let mut pos = 0;
@@ -144,8 +479,102 @@ index 821808a..ace98e7 100644
 +                decoded.extend_from_slice(&out[..p.produced]);
 +            }
 +            assert!(dec.at_boundary());
-+            assert!(decoded.windows(data.len()).any(|w| w == data.as_slice()));
++            decoded
 +        }
++
++        let dir = tempfile::tempdir().unwrap();
++        let jpg = dir.path().join("photo.JPG");
++        let txt = dir.path().join("notes.txt");
++        let pvt = dir.path().join("live.pvt");
++        std::fs::create_dir(&pvt).unwrap();
++        let data: Vec<u8> = (0u32..200_000).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
++        let mov: Vec<u8> = (0u32..100_000).map(|i| (i.wrapping_mul(17) & 0xff) as u8).collect();
++        std::fs::write(&jpg, &data).unwrap();
++        std::fs::write(&txt, b"hello world ".repeat(100)).unwrap();
++        std::fs::write(pvt.join("IMG_0001.heic"), &data).unwrap();
++        std::fs::write(pvt.join("IMG_0001.mov"), &mov).unwrap();
++        std::fs::write(pvt.join("metadata.plist"), b"plist").unwrap();
++
++        assert_eq!(compression_for_paths(&[jpg.clone()]), Compression::none());
++        assert_eq!(compression_for_paths(&[pvt.clone()]), Compression::none());
++        assert_eq!(compression_for_paths(&[txt.clone()]), Compression::fast());
++
++        // 1. Compressible .txt still uses spool path; media + DVZip uses zero-spool stored stream.
++        assert!(matches!(
++            prepare_upload(&[txt], Compressor::DvZip).unwrap().1,
++            UploadBody::Spool { .. }
++        ));
++        assert!(matches!(
++            prepare_upload(&[jpg.clone()], Compressor::Gzip).unwrap().1,
++            UploadBody::Spool { .. }
++        ));
++
++        // 2. Compare streamed DVZip STORED CPIO output byte-for-byte against spooled prepare()
++        //    for both a 200 KiB single photo and a 300 KiB multi-file .pvt Live Photo bundle.
++        for payload in [vec![jpg.clone()], vec![pvt]] {
++            let (_offer_spool, mut spool, _len) = prepare(&payload, Compressor::DvZip).unwrap();
++            let mut spooled_raw = Vec::new();
++            spool.read_to_end(&mut spooled_raw).unwrap();
++            let expected_cpio = decode_all(Compressor::DvZip, &spooled_raw);
++
++            let (_offer_stream, body) = prepare_upload(&payload, Compressor::DvZip).unwrap();
++            let UploadBody::DvZipStored(plan) = body else {
++                panic!("expected zero-spool DvZipStored plan");
++            };
++            let head = b"POST /Upload HTTP/1.1\r\n\r\n";
++            let (tx, mut rx) = mpsc::unbounded_channel();
++            let mut wire = Vec::new();
++            upload_dvzip_stored(&mut wire, head, &plan, Some(&tx))
++                .await
++                .unwrap();
++            assert_eq!(wire.len() as u64, head.len() as u64 + plan.encoded_len);
++            let stream_body = &wire[head.len()..];
++            // Verify every chunk header has the DVZ-1 STORED bit set.
++            let mut off = 0;
++            let mut chunk_n = 0;
++            while off < stream_body.len() {
++                let raw_hdr = u32::from_be_bytes(stream_body[off..off + 4].try_into().unwrap());
++                assert_ne!(raw_hdr & DVZIP_STORED_FLAG, 0);
++                let clen = (raw_hdr & !DVZIP_STORED_FLAG) as usize;
++                assert!(clen > 0 && clen <= DVZIP_PIECE);
++                off += 4 + clen;
++                chunk_n += 1;
++            }
++            assert!(chunk_n >= 4);
++            assert_eq!(off, stream_body.len());
++
++            let streamed_cpio = decode_all(Compressor::DvZip, stream_body);
++            assert_eq!(streamed_cpio, expected_cpio);
++
++            let mut last_progress = None;
++            while let Ok(Event::Progress(p)) = rx.try_recv() {
++                last_progress = Some(p);
++            }
++            assert_eq!(
++                last_progress,
++                Some(Progress {
++                    sent: plan.encoded_len,
++                    total: plan.encoded_len,
++                })
++            );
++        }
++
++        // 3. Gzip path for media still round-trips cleanly with stored deflate.
++        let (_offer, mut gz_spool, gz_len) = prepare(&[jpg.clone()], Compressor::Gzip).unwrap();
++        assert!(gz_len > 0);
++        let mut gz_raw = Vec::new();
++        gz_spool.read_to_end(&mut gz_raw).unwrap();
++        let gz_cpio = decode_all(Compressor::Gzip, &gz_raw);
++        assert!(gz_cpio.windows(data.len()).any(|w| w == data.as_slice()));
++
++        // 4. Shrinking file mid-stream returns UnexpectedEof cleanly.
++        let (_offer, plan) = prepare_dvzip_stored(&[jpg.clone()]).unwrap();
++        std::fs::write(&jpg, b"short").unwrap();
++        let mut sink = Vec::new();
++        let err = upload_dvzip_stored(&mut sink, b"", &plan, None)
++            .await
++            .unwrap_err();
++        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
 +    }
  }
 diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs

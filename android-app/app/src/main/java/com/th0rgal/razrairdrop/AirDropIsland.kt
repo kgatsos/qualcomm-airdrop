@@ -502,7 +502,7 @@ object AirDropIsland {
             .setTimeoutAfter(120_000)
             .setContentIntent(openAppIntent(context, history = true))
             .addAction(0, "Cancel", cancelIntent)
-        val counter = detail.takeIf { it.isNotBlank() && it != "0 B" }
+        val counter = detail.substringBefore(" · ").takeIf { it.isNotBlank() && it != "0 B" }
         val json = focusJson(
             context, business = "airdrop_receive", ticker = "Receiving from $who",
             title = "Receiving from $who", content = text,
@@ -520,7 +520,11 @@ object AirDropIsland {
         ensureChannels(context)
         val who = cleanSender(sender).takeIf { it.isNotBlank() && !it.equals("unknown", true) } ?: lastSender.ifBlank { "Someone nearby" }
         val title = if (ok) "Received from $who" else "AirDrop from $who failed"
-        val text = if (ok) "Saved to Downloads/AirDrop" else detail.ifBlank { "Transfer did not complete" }
+        val text = if (ok) {
+            if (detail.isNotBlank()) "Saved to Downloads/AirDrop · $detail" else "Saved to Downloads/AirDrop"
+        } else {
+            detail.ifBlank { "Transfer did not complete" }
+        }
         val b = NotificationCompat.Builder(context, CHANNEL_LIVE)
             .setSmallIcon(R.drawable.ic_qs_airdrop)
             .setContentTitle(title)
@@ -617,11 +621,15 @@ object AirDropIsland {
         post(context, NOTIF_QUIET, n)
     }
 
-    fun showSent(context: Context, peerNameRaw: String, ok: Boolean, message: String) {
+    fun showSent(context: Context, peerNameRaw: String, ok: Boolean, message: String, speedDetail: String = "") {
         ensureChannels(context)
         val peerName = cleanPeer(peerNameRaw).ifBlank { "device" }
         val title = if (ok) "Sent to $peerName" else "Couldn't send to $peerName"
-        val text = if (ok) "Delivered via AirDrop" else message.take(120)
+        val text = if (ok) {
+            if (speedDetail.isNotBlank()) "Delivered via AirDrop · $speedDetail" else "Delivered via AirDrop"
+        } else {
+            message.take(120)
+        }
         val b = NotificationCompat.Builder(context, CHANNEL_LIVE)
             .setSmallIcon(R.drawable.ic_qs_airdrop)
             .setContentTitle(title)

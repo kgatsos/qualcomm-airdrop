@@ -230,19 +230,29 @@ class AirDropTransferService : Service() {
             if (activeHistoryId == historyId) activeHistoryId = null
             isRunning = false
             if (wasCancelled) {
+                TransferSpeedTracker.clear(historyId)
                 HistoryStore.upsert(applicationContext, historyId, { HistoryEntry(historyId, false, displayName, what) }) {
                     it.copy(status = HistoryEntry.Status.CANCELLED, detail = "")
                 }
                 AirDropIsland.hideSend(applicationContext)
             } else {
+                var finalSpeed = ""
                 HistoryStore.upsert(applicationContext, historyId, { HistoryEntry(historyId, false, displayName, what) }) {
+                    val avg = if (result.ok) {
+                        it.detail.takeIf { d -> d.startsWith("Avg ") }
+                            ?: TransferSpeedTracker.finishAvgSpeed(historyId, it.totalSize)
+                    } else {
+                        TransferSpeedTracker.clear(historyId)
+                        ""
+                    }
+                    finalSpeed = avg
                     it.copy(
                         status = if (result.ok) HistoryEntry.Status.DONE else HistoryEntry.Status.FAILED,
                         progress = if (result.ok) 100 else it.progress,
-                        detail = if (result.ok) "" else result.message.take(160),
+                        detail = if (result.ok) avg else result.message.take(160),
                     )
                 }
-                AirDropIsland.showSent(applicationContext, displayName, result.ok, result.message)
+                AirDropIsland.showSent(applicationContext, displayName, result.ok, result.message, speedDetail = finalSpeed)
             }
             stopSelf(startId)
         }

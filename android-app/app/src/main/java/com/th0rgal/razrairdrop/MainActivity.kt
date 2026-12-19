@@ -180,6 +180,9 @@ private fun AirDropSettingsScreen(
     var autoStartInput by remember { mutableStateOf(state.autoStart) }
     var restoreOnOffInput by remember { mutableStateOf(state.restoreOnOff) }
     var fastModeInput by remember { mutableStateOf(state.fastMode) }
+    var autoOffInput by remember { mutableStateOf(state.autoOffSecs > 0) }
+    var turboRadioInput by remember { mutableStateOf(state.turboRadio) }
+    var awdlBwInput by remember { mutableIntStateOf(state.awdlBw) }
     var convertLivePhotosInput by remember { mutableStateOf(MotionPhotoConverter.isEnabled(context)) }
     var sendLivePhotosInput by remember { mutableStateOf(LivePhotoEncoder.isEnabled(context)) }
     var configDirty by remember { mutableStateOf(false) }
@@ -197,6 +200,9 @@ private fun AirDropSettingsScreen(
             autoStartInput = s.autoStart
             restoreOnOffInput = s.restoreOnOff
             fastModeInput = s.fastMode
+            autoOffInput = s.autoOffSecs > 0
+            turboRadioInput = s.turboRadio
+            awdlBwInput = s.awdlBw
         }
     }
 
@@ -869,6 +875,86 @@ private fun AirDropSettingsScreen(
                             )
                         }
 
+                        // Auto-off after 10 minutes idle (mirrors iOS "Everyone for 10 Minutes")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-off after 10 min",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.fgStrong,
+                                )
+                                Text(
+                                    text = "Turn off AirDrop automatically after 10 minutes idle to save battery",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.fgMuted,
+                                )
+                            }
+                            Switch(
+                                checked = autoOffInput,
+                                onCheckedChange = { autoOffInput = it; configDirty = true },
+                            )
+                        }
+
+                        // Opt-in experimental Turbo Radio (VHT MCS 8 2x2 TX + 2SS/SGI20/7935B HT caps)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Turbo radio (experimental)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.fgStrong,
+                                )
+                                Text(
+                                    text = "Opt-in VHT MCS 8 2×2 TX + 2-stream / 7935 B A-MSDU HT caps (Max profile only)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.fgMuted,
+                                )
+                            }
+                            Switch(
+                                checked = turboRadioInput,
+                                onCheckedChange = { turboRadioInput = it; configDirty = true },
+                            )
+                        }
+
+                        // Opt-in 5 GHz channel bandwidth (20 MHz default, 40/80 MHz for Fast Mode testing)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "5 GHz Channel Width (experimental)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.fgMuted,
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    20 to "20 MHz (Safe)",
+                                    40 to "40 MHz",
+                                    80 to "80 MHz",
+                                ).forEach { (bw, label) ->
+                                    FilterChip(
+                                        selected = awdlBwInput == bw,
+                                        onClick = { awdlBwInput = bw; configDirty = true },
+                                        label = { Text(label, fontSize = 12.sp) },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Applies on 5 GHz in Max profile (auto-falls back to 20 MHz if rejected)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.fgSubtle,
+                                fontSize = 11.sp,
+                            )
+                        }
+
                         // Convert received iPhone Live Photos -> Xiaomi Motion Photos
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -947,6 +1033,9 @@ private fun AirDropSettingsScreen(
                                                 autoStart = autoStartInput,
                                                 restoreOnOff = restoreOnOffInput,
                                                 fastMode = fastModeInput,
+                                                autoOffSecs = if (autoOffInput) 600 else 0,
+                                                turboRadio = turboRadioInput,
+                                                awdlBw = awdlBwInput,
                                                 context = context,
                                             ),
                                             syncInputs = false,

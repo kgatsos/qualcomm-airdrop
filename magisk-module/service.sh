@@ -44,7 +44,7 @@ done
 log "Boot completed (waited $((i * 2))s)"
 
 if [ "$GUARD_TRIPPED" = "1" ]; then
-  "$CTL" set-config --auto-start 0 --load-at-boot 0 --turbo-radio 0 >/dev/null 2>&1 || true
+  "$CTL" set-config --auto-start 0 --load-at-boot 0 --turbo-radio 0 --bw 20 >/dev/null 2>&1 || true
 fi
 
 # 1a. A Fast-mode session was cut short by a reboot: restore Wi-Fi / mobile data.

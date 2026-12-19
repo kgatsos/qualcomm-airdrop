@@ -129,6 +129,14 @@ resolve_download_dir() {
   ( . "$CFG_DIR/config.env" 2>/dev/null; printf '%s' "${DOWNLOAD_DIR:-/sdcard/Download/AirDrop}" )
 }
 
+auto_off_secs() {
+  _ao="$( ( . "$CFG_DIR/config.env" 2>/dev/null; printf '%s' "${AUTO_OFF_SECS:-$DISCOVERABLE_TIMEOUT_SECS}" ) )"
+  case "$_ao" in
+    ''|*[!0-9]*) printf '%s' "$DISCOVERABLE_TIMEOUT_SECS" ;;
+    *) printf '%s' "$_ao" ;;
+  esac
+}
+
 # ── Peer names (MAC -> human name cache used by the peer list) ────────────────
 record_peer_name() {
   sender_name="$1"
@@ -420,8 +428,9 @@ check_auto_off() {
       auto_off_rx_bytes="$cur_rx_bytes"
     fi
     elapsed=$((NOW_SECS - discoverable_since))
-    if [ "$DISCOVERABLE_TIMEOUT_SECS" -gt 0 ] && [ "$elapsed" -ge "$DISCOVERABLE_TIMEOUT_SECS" ]; then
-      log "auto-off: idle discoverable for ${elapsed}s; running set-mode off"
+    _timeout="$(auto_off_secs)"
+    if [ "$_timeout" -gt 0 ] && [ "$elapsed" -ge "$_timeout" ]; then
+      log "auto-off: idle discoverable for ${elapsed}s (limit=${_timeout}s); running set-mode off"
       AIRDROPD_AUTO_OFF=1 "$CTL" set-mode off >/dev/null 2>&1 || true
       broadcast_state_changed
       discoverable_since=0
