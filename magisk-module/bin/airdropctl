@@ -55,6 +55,9 @@ Usage:
       --load-at-boot <0|1>           Swap driver at boot
       --restore-on-off <0|1>         Auto-restore stock KO when AirDrop turns Off
       --fast-mode <0|1>              While on: Wi-Fi off, mobile data on, 5 GHz solo (ch 44 EU / 149 US; ch 6 + Wi-Fi when roaming)
+      --turbo-radio <0|1>            Opt-in experimental radio tuning (VHT MCS8 2x2 TX + 2SS/SGI20/7935B HT caps; default 0)
+  airdropctl tune [show|preset <safe|vht1ss|vht2ss|no-collect|ack-off>|set <param> <val>]
+                                     Inspect or live-tune AWDL driver speed params for A/B testing
   airdropctl fast-restore            Restore Wi-Fi/mobile data if a Fast Mode session was interrupted
   airdropctl browse [secs]           Scan nearby AirDrop receivers (default 5s)
   airdropctl send [options] [--] <file...> | --url <URL>
@@ -172,6 +175,7 @@ AUTO_START="0"
 LOAD_AT_BOOT="0"
 RESTORE_ON_OFF="0"
 FAST_MODE="0"
+TURBO_RADIO="0"
 # AWDL data TX tuning (live-switchable):
 #   max        HT MCS7 (65 Mbps) + multi-packet A-MSDU   (default, verified with iPhone)
 #   fast       HT MCS4 (39 Mbps) + multi-packet A-MSDU   (more robust at longer range)
@@ -223,6 +227,7 @@ save_config() {
     printf 'LOAD_AT_BOOT=%s\n' "$(shell_quote "$LOAD_AT_BOOT")"
     printf 'RESTORE_ON_OFF=%s\n' "$(shell_quote "$RESTORE_ON_OFF")"
     printf 'FAST_MODE=%s\n' "$(shell_quote "$FAST_MODE")"
+    printf 'TURBO_RADIO=%s\n' "$(shell_quote "$TURBO_RADIO")"
     printf 'SPEED_PROFILE=%s\n' "$(shell_quote "$SPEED_PROFILE")"
   } > "$tmp"
   mv -f "$tmp" "$CFG_FILE"
@@ -603,20 +608,12 @@ set_param() {
 apply_speed_profile() {
   is_driver_loaded || return 0
   set_param awdl_tx_capacity 256
+  set_param awdl_ack_bypass_bytes 300
   case "$SPEED_PROFILE" in
     compatible)
       set_param awdl_phy 0
       set_param awdl_rate_mbps 6
       set_param awdl_amsdu 1
-      ;;
-    max)
-      set_param awdl_phy 2
-      set_param awdl_mcs 7
-      set_param awdl_nss 1
-      set_param awdl_rate_mbps 24
-      set_param awdl_amsdu 2
-      set_param awdl_amsdu_max 5
-      set_param awdl_collect_us 1500
       ;;
     fast)
       set_param awdl_phy 2
@@ -627,10 +624,16 @@ apply_speed_profile() {
       set_param awdl_amsdu_max 5
       set_param awdl_collect_us 1500
       ;;
-    *)
-      set_param awdl_phy 2
-      set_param awdl_mcs 7
-      set_param awdl_nss 1
+    max|*)
+      if [ "${TURBO_RADIO:-0}" = "1" ]; then
+        set_param awdl_phy 3
+        set_param awdl_mcs 8
+        set_param awdl_nss 2
+      else
+        set_param awdl_phy 2
+        set_param awdl_mcs 7
+        set_param awdl_nss 1
+      fi
       set_param awdl_rate_mbps 24
       set_param awdl_amsdu 2
       set_param awdl_amsdu_max 5
@@ -719,12 +722,15 @@ radio_up() {
     fi
     : > "$RUN_DIR/standalone.log"
     chmod 0644 "$RUN_DIR/standalone.log" 2>/dev/null || true
+    _ht_caps="default"
+    [ "${TURBO_RADIO:-0}" = "1" ] && [ "$SPEED_PROFILE" = "max" ] && _ht_caps="high"
     HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
       nohup "$OWLY_BIN" standalone \
         --monitor awdlmon0 \
         --tap awdl0 \
         --channel "$use_chan" \
         --presence fixed \
+        --ht-caps "$_ht_caps" \
         --mac "$AWDL_MAC" \
         --name "$DEVICE_NAME" \
         --peers-file "$PEERS_FILE" \
@@ -752,12 +758,13 @@ radio_up() {
     #           needs it.  Set conservatively to 4 MB (4194304 bytes) which
     #           is 2× the typical AirDrop Upload payload (1-2 MB) so the
     #           kernel can pipeline the entire transfer without stalling.
-    # Keep awdl0 MTU at 1450 (Apple/Broadcom AWDL standard); tune 4 MB TCP buffers.
+    # Keep awdl0 MTU at 1450 (Apple/Broadcom AWDL standard); tune 512 KB default / 4 MB max TCP buffers.
     ip link set awdl0 mtu 1450 2>/dev/null || true
     sysctl -w net.core.wmem_max=4194304     2>/dev/null || true
     sysctl -w net.core.rmem_max=4194304     2>/dev/null || true
-    sysctl -w net.ipv4.tcp_wmem="4096 87380 4194304"  2>/dev/null || true
-    sysctl -w net.ipv4.tcp_rmem="4096 87380 4194304"  2>/dev/null || true
+    sysctl -w net.ipv4.tcp_wmem="4096 524288 4194304" 2>/dev/null || true
+    sysctl -w net.ipv4.tcp_rmem="4096 524288 4194304" 2>/dev/null || true
+    sysctl -w net.ipv4.tcp_window_scaling=1 2>/dev/null || true
     # Disable Nagle on the loopback path owly uses for HTTPS; not harmful.
     sysctl -w net.ipv4.tcp_low_latency=1    2>/dev/null || true
   fi
@@ -1076,10 +1083,13 @@ cmd_set_config() {
         case "${2:-0}" in 1) FAST_MODE=1 ;; *) FAST_MODE=0 ;; esac
         shift 2
         ;;
+      --turbo-radio)
+        case "${2:-0}" in 1) TURBO_RADIO=1 ;; *) TURBO_RADIO=0 ;; esac
+        shift 2
+        ;;
       --speed)
         SPEED_PROFILE="${2:-max}"
         normalize_speed
-        apply_speed_profile
         shift 2
         ;;
       *)
@@ -1089,6 +1099,8 @@ cmd_set_config() {
   done
 
   normalize_channel
+  normalize_speed
+  apply_speed_profile
   save_config
 
   if [ "$was_active" = "1" ] && [ "$active_mode" != "off" ]; then
@@ -1548,6 +1560,7 @@ emit_state_json() {
     _fs="$(cat "$FAST_STATUS" 2>/dev/null)"
   fi
   printf '"fast_state":"%s",' "$(json_escape "${_fs:-off}")"
+  printf '"turbo_radio":%s,' "$([ "$TURBO_RADIO" = "1" ] && echo true || echo false)"
   printf '"speed_profile":"%s",' "$(json_escape "$SPEED_PROFILE")"
   printf '"pending_request":"%s",' "$(json_escape "$pending")"
   printf '"last_error":"%s",' "$(json_escape "$last_err")"
@@ -1563,12 +1576,161 @@ write_state() {
   mv -f "$tmp" "$STATE_FILE"
 }
 
+cmd_tune_show() {
+  _ht_live="off"
+  if _st_p="$(read_pid "$RUN_DIR/standalone.pid" 2>/dev/null)" && [ -r "/proc/$_st_p/cmdline" ]; then
+    _cmd="$(tr '\0' ' ' < "/proc/$_st_p/cmdline" 2>/dev/null || true)"
+    case "$_cmd" in
+      *"standalone"*"--ht-caps high"*|*"--ht-caps high"*"standalone"*)
+        _ht_live="high"
+        ;;
+      *"standalone"*)
+        _ht_live="default"
+        ;;
+    esac
+  fi
+  echo "turbo_radio=${TURBO_RADIO:-0} speed_profile=${SPEED_PROFILE} owly_ht_caps=${_ht_live}"
+  if ! is_driver_loaded; then
+    echo "driver_loaded=0 (start AirDrop or run 'airdropctl load' to read/write kernel params)"
+    return 0
+  fi
+  for _p in \
+    awdl_phy awdl_mcs awdl_nss awdl_rate_mbps \
+    awdl_amsdu awdl_amsdu_max awdl_amsdu_bytes \
+    awdl_collect_us awdl_ack_bypass_bytes \
+    awdl_attempts awdl_tx_capacity awdl_tx_stats; do
+    if [ -r "$PARAMS/$_p" ]; then
+      printf '%s=%s\n' "$_p" "$(cat "$PARAMS/$_p" 2>/dev/null)"
+    fi
+  done
+}
+
+cmd_tune() {
+  _sub="${1:-show}"
+  shift 2>/dev/null || true
+  case "$_sub" in
+    show|status)
+      cmd_tune_show
+      ;;
+    preset)
+      _preset="${1:-}"
+      if ! is_driver_loaded; then
+        echo "ERROR: Patched AWDL driver is not loaded" >&2
+        return 1
+      fi
+      case "$_preset" in
+        safe)
+          set_param awdl_phy 2
+          set_param awdl_mcs 7
+          set_param awdl_nss 1
+          set_param awdl_rate_mbps 24
+          set_param awdl_amsdu 2
+          set_param awdl_amsdu_max 5
+          set_param awdl_collect_us 1500
+          set_param awdl_ack_bypass_bytes 300
+          ;;
+        vht1ss)
+          set_param awdl_phy 3
+          set_param awdl_mcs 8
+          set_param awdl_nss 1
+          set_param awdl_rate_mbps 24
+          set_param awdl_amsdu 2
+          set_param awdl_amsdu_max 5
+          set_param awdl_collect_us 1500
+          set_param awdl_ack_bypass_bytes 300
+          ;;
+        vht2ss)
+          set_param awdl_phy 3
+          set_param awdl_mcs 8
+          set_param awdl_nss 2
+          set_param awdl_rate_mbps 24
+          set_param awdl_amsdu 2
+          set_param awdl_amsdu_max 5
+          set_param awdl_collect_us 1500
+          set_param awdl_ack_bypass_bytes 300
+          ;;
+        no-collect)
+          set_param awdl_collect_us 0
+          set_param awdl_ack_bypass_bytes 300
+          ;;
+        ack-off)
+          set_param awdl_ack_bypass_bytes 0
+          set_param awdl_collect_us 1500
+          ;;
+        *)
+          echo "ERROR: Unknown preset '$_preset' (expected safe|vht1ss|vht2ss|no-collect|ack-off)" >&2
+          return 1
+          ;;
+      esac
+      cmd_tune_show
+      ;;
+    set)
+      _k="${1:-}"
+      _v="${2:-}"
+      if ! is_driver_loaded; then
+        echo "ERROR: Patched AWDL driver is not loaded" >&2
+        return 1
+      fi
+      case "$_k" in
+        awdl_phy|awdl_mcs|awdl_nss|awdl_rate_mbps|awdl_amsdu|awdl_amsdu_max|awdl_amsdu_bytes|awdl_collect_us|awdl_ack_bypass_bytes|awdl_attempts|awdl_tx_capacity) ;;
+        *)
+          echo "ERROR: Unsupported parameter '$_k'" >&2
+          return 1
+          ;;
+      esac
+      case "$_v" in
+        ''|*[!0-9]*)
+          echo "ERROR: Value for $_k must be a non-negative integer (got '$_v')" >&2
+          return 1
+          ;;
+      esac
+      case "$_k" in
+        awdl_phy)
+          case "$_v" in 0|2|3) ;; *) echo "ERROR: awdl_phy must be 0, 2, or 3" >&2; return 1 ;; esac ;;
+        awdl_mcs)
+          [ "$_v" -le 9 ] || { echo "ERROR: awdl_mcs must be 0..9" >&2; return 1; } ;;
+        awdl_nss)
+          case "$_v" in 1|2) ;; *) echo "ERROR: awdl_nss must be 1 or 2" >&2; return 1 ;; esac ;;
+        awdl_rate_mbps)
+          case "$_v" in 6|9|12|18|24|36|48|54) ;; *) echo "ERROR: awdl_rate_mbps must be 6|9|12|18|24|36|48|54" >&2; return 1 ;; esac ;;
+        awdl_amsdu)
+          case "$_v" in 0|1|2) ;; *) echo "ERROR: awdl_amsdu must be 0, 1, or 2" >&2; return 1 ;; esac ;;
+        awdl_amsdu_max)
+          [ "$_v" -ge 1 ] && [ "$_v" -le 5 ] || { echo "ERROR: awdl_amsdu_max must be 1..5" >&2; return 1; } ;;
+        awdl_amsdu_bytes)
+          [ "$_v" -ge 2400 ] && [ "$_v" -le 7935 ] || { echo "ERROR: awdl_amsdu_bytes must be 2400..7935" >&2; return 1; } ;;
+        awdl_collect_us)
+          [ "$_v" -le 10000 ] || { echo "ERROR: awdl_collect_us must be 0..10000" >&2; return 1; } ;;
+        awdl_ack_bypass_bytes)
+          [ "$_v" -le 2304 ] || { echo "ERROR: awdl_ack_bypass_bytes must be 0..2304" >&2; return 1; } ;;
+        awdl_attempts)
+          [ "$_v" -ge 1 ] && [ "$_v" -le 7 ] || { echo "ERROR: awdl_attempts must be 1..7" >&2; return 1; } ;;
+        awdl_tx_capacity)
+          [ "$_v" -ge 16 ] && [ "$_v" -le 512 ] || { echo "ERROR: awdl_tx_capacity must be 16..512" >&2; return 1; } ;;
+      esac
+      if [ ! -w "$PARAMS/$_k" ]; then
+        echo "ERROR: Parameter $PARAMS/$_k is not writable" >&2
+        return 1
+      fi
+      echo "$_v" > "$PARAMS/$_k" || return 1
+      printf '%s=%s\n' "$_k" "$(cat "$PARAMS/$_k" 2>/dev/null)"
+      ;;
+    *)
+      echo "Usage: airdropctl tune [show | preset <safe|vht1ss|vht2ss|no-collect|ack-off> | set <param> <uint>]" >&2
+      return 1
+      ;;
+  esac
+}
+
 load_config
 
 cmd="${1:-status}"
 shift 2>/dev/null || true
 
 case "$cmd" in
+  tune)
+    cmd_tune "$@"
+    ;;
   fast-restore)
     fast_restore
     ;;
@@ -1659,7 +1821,7 @@ case "$cmd" in
     HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" "$OWLY_BIN" "$@"
     ;;
   *)
-    echo "Usage: airdropctl {status|preflight|test-stock-cycle|load|unload|start [ask|auto|send-only]|stop|toggle|set-mode <off|ask|auto|send-only>|set-config [--name .. --dir .. --channel .. --mac .. --speed max|fast|compatible --auto-start 0|1 --load-at-boot 0|1 --restore-on-off 0|1 --fast-mode 0|1]|fast-restore|ensure-radio|release-radio|browse [secs]|send [--mac ..|--to ..] [--seconds N] [--url .. | files...]|accept|decline|cancel-send|cancel-receive|logs|owly|help}" >&2
+    echo "Usage: airdropctl {status|preflight|test-stock-cycle|load|unload|start [ask|auto|send-only]|stop|toggle|set-mode <off|ask|auto|send-only>|set-config [--name .. --dir .. --channel .. --mac .. --speed max|fast|compatible --auto-start 0|1 --load-at-boot 0|1 --restore-on-off 0|1 --fast-mode 0|1 --turbo-radio 0|1]|tune [show|preset ..|set ..]|fast-restore|ensure-radio|release-radio|browse [secs]|send [--mac ..|--to ..] [--seconds N] [--url .. | files...]|accept|decline|cancel-send|cancel-receive|logs|owly|help}" >&2
     exit 1
     ;;
 esac

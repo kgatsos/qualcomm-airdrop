@@ -897,7 +897,7 @@ new file mode 100644
 index 0000000..b3481da
 --- /dev/null
 +++ b/core/wma/src/wma_awdl_bridge.h
-@@ -0,0 +1,958 @@
+@@ -0,0 +1,962 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -933,6 +933,7 @@ index 0000000..b3481da
 +static unsigned int awdl_amsdu_max = 5;
 +static unsigned int awdl_amsdu_bytes = 7935;
 +static unsigned int awdl_collect_us = 1000;
++static unsigned int awdl_ack_bypass_bytes = 300;
 +static unsigned int awdl_tx_capacity = 64;
 +static bool awdl_home_channel;
 +static bool awdl_raw_mgmt_tx = true;
@@ -994,6 +995,8 @@ index 0000000..b3481da
 +MODULE_PARM_DESC(awdl_amsdu_bytes, "AWDL A-MSDU max MPDU bytes (default 7935)");
 +module_param(awdl_collect_us, uint, 0644);
 +MODULE_PARM_DESC(awdl_collect_us, "AWDL A-MSDU bounded collect window in usec");
++module_param(awdl_ack_bypass_bytes, uint, 0644);
++MODULE_PARM_DESC(awdl_ack_bypass_bytes, "Skip A-MSDU collect delay for unicast QoS MSDUs smaller than N bytes (0=off)");
 +module_param(awdl_tx_capacity, uint, 0644);
 +MODULE_PARM_DESC(awdl_tx_capacity, "AWDL TX bridge queue capacity");
 +module_param(awdl_home_channel, bool, 0644);
@@ -1783,7 +1786,8 @@ index 0000000..b3481da
 +	item->enqueued_ns = ktime_get_ns();
 +
 +	if (is_qos_data && is_unicast &&
-+	    (len - AWDL_AGG_QOS_HDR) <= AWDL_AGG_MAX_MSDU) {
++	    (len - AWDL_AGG_QOS_HDR) <= AWDL_AGG_MAX_MSDU &&
++	    (len - AWDL_AGG_QOS_HDR) >= READ_ONCE(awdl_ack_bypass_bytes)) {
 +		item->agg.eligible = 1;
 +		memcpy(item->agg.ra, hdr + 4, 6);
 +		memcpy(item->agg.ta, hdr + 10, 6);

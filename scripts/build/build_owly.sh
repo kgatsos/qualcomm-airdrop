@@ -35,7 +35,8 @@ for p in \
   0005-owly-mdns-periodic-reannounce.patch \
   0006-owly-upload-speed-watchdog.patch \
   0007-owly-android-progress-and-large-transfers.patch \
-  0008-owly-live-photo-capabilities.patch; do
+  0008-owly-live-photo-capabilities.patch \
+  0009-owly-speed-optimizations.patch; do
   sed 's/\r$//' "$REPO_ROOT/patches/$p" | git -C "$SRC_DIR" apply
 done
 

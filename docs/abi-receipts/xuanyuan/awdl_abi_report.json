@@ -17,8 +17,8 @@
   },
   "built": {
     "file": "/root/xuanyuan-airdrop-build/work/out/qca_cld3_peach_v2-awdl.ko",
-    "file_size": 19708752,
-    "sha256": "083e058e9b6aaebebf038d4ffa7af98d1837a9bdeab54cf34d3bdcc9e888f81e",
+    "file_size": 19709360,
+    "sha256": "42d935566bca682833de49d43b02e45003f9932b3fa31b43483749ea8234027d",
     "comment": "Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5)",
     "vermagic": "6.6.118-android15-8-ge56cf6b09cca-ab15511674-4k SMP preempt mod_unload modversions aarch64",
     "name": "qca_cld3_peach_v2",

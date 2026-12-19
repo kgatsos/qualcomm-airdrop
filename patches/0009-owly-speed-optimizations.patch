@@ -1,0 +1,299 @@
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+index 821808a..ace98e7 100644
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -288,9 +288,10 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer,
+         return Err(invalid("nothing to send".into()));
+     }
+ 
++    let level = compression_for_paths(paths);
+     let mut spool = tempfile::tempfile()?;
+     let mut writer = ArchiveWriter {
+-        encoder: Encoder::new(compressor, Compression::fast()),
++        encoder: Encoder::new(compressor, level),
+         out: io::BufWriter::new(&mut spool),
+         ino: 1,
+     };
+@@ -327,6 +328,89 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer,
+     Ok((Offer::Files(files), spool, len))
+ }
+ 
++fn is_compressed_extension(path: &Path) -> bool {
++    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
++        return false;
++    };
++    matches!(
++        ext.to_ascii_lowercase().as_str(),
++        "jpg"
++            | "jpeg"
++            | "heic"
++            | "heif"
++            | "png"
++            | "webp"
++            | "gif"
++            | "avif"
++            | "jxl"
++            | "mp4"
++            | "mov"
++            | "m4v"
++            | "m4a"
++            | "mkv"
++            | "webm"
++            | "3gp"
++            | "3g2"
++            | "mp3"
++            | "aac"
++            | "opus"
++            | "ogg"
++            | "flac"
++            | "zip"
++            | "gz"
++            | "tgz"
++            | "bz2"
++            | "xz"
++            | "zst"
++            | "7z"
++            | "rar"
++            | "pdf"
++            | "apk"
++            | "ipa"
++            | "dmg"
++    )
++}
++
++fn sum_compression_bytes(path: &Path, follow_top: bool, compressed: &mut u64, total: &mut u64) {
++    let meta = if follow_top {
++        std::fs::metadata(path)
++    } else {
++        std::fs::symlink_metadata(path)
++    };
++    let Ok(meta) = meta else {
++        return;
++    };
++    if meta.is_file() {
++        let len = meta.len();
++        *total = total.saturating_add(len);
++        if is_compressed_extension(path) {
++            *compressed = compressed.saturating_add(len);
++        }
++    } else if meta.is_dir() {
++        let Ok(entries) = std::fs::read_dir(path) else {
++            return;
++        };
++        for entry in entries.flatten() {
++            sum_compression_bytes(&entry.path(), false, compressed, total);
++        }
++    }
++}
++
++/// Skip deflate work (stored RFC 1951 blocks) when >=90% of the payload bytes
++/// are already-compressed media/archives (e.g., JPEG/HEIC/MP4/MOV or .pvt
++/// Live Photo bundles).
++fn compression_for_paths(paths: &[PathBuf]) -> Compression {
++    let (mut compressed, mut total) = (0u64, 0u64);
++    for path in paths {
++        sum_compression_bytes(path, true, &mut compressed, &mut total);
++    }
++    if total > 0 && compressed.saturating_mul(10) >= total.saturating_mul(9) {
++        Compression::none()
++    } else {
++        Compression::fast()
++    }
++}
++
+ fn invalid(message: String) -> io::Error {
+     io::Error::new(io::ErrorKind::InvalidInput, message)
+ }
+@@ -474,4 +558,43 @@ mod tests {
+         assert_eq!(compressor(0), Compressor::DvZip);
+         assert_eq!(compressor(0x001), Compressor::DvZip);
+     }
++
++    #[test]
++    fn skips_deflate_for_already_compressed_media_and_roundtrips() {
++        use crate::proto::archive::compress::Decoder;
++
++        let dir = tempfile::tempdir().unwrap();
++        let jpg = dir.path().join("photo.JPG");
++        let txt = dir.path().join("notes.txt");
++        let pvt = dir.path().join("live.pvt");
++        std::fs::create_dir(&pvt).unwrap();
++        let data: Vec<u8> = (0u32..200_000).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
++        std::fs::write(&jpg, &data).unwrap();
++        std::fs::write(&txt, b"hello world ".repeat(100)).unwrap();
++        std::fs::write(pvt.join("IMG_0001.heic"), &data).unwrap();
++        std::fs::write(pvt.join("metadata.plist"), b"plist").unwrap();
++
++        assert_eq!(compression_for_paths(&[jpg.clone()]), Compression::none());
++        assert_eq!(compression_for_paths(&[pvt]), Compression::none());
++        assert_eq!(compression_for_paths(&[txt]), Compression::fast());
++
++        for kind in [Compressor::DvZip, Compressor::Gzip] {
++            let (_offer, mut spool, len) = prepare(&[jpg.clone()], kind).unwrap();
++            assert!(len > 0);
++            let mut raw = Vec::new();
++            spool.read_to_end(&mut raw).unwrap();
++            let mut dec = Decoder::new(kind, 4 << 20);
++            let mut out = vec![0u8; 64 << 10];
++            let mut pos = 0;
++            let mut decoded = Vec::new();
++            while pos < raw.len() {
++                let p = dec.decode(&raw[pos..], &mut out).unwrap();
++                assert!(p.consumed > 0 || p.produced > 0);
++                pos += p.consumed;
++                decoded.extend_from_slice(&out[..p.produced]);
++            }
++            assert!(dec.at_boundary());
++            assert!(decoded.windows(data.len()).any(|w| w == data.as_slice()));
++        }
++    }
+ }
+diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
+index fdb7f76..403c68e 100644
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -132,6 +132,8 @@ pub struct Config {
+     /// for radios whose firmware never sends group frames from an ad-hoc
+     /// cell and resets when its queue stalls (Intel 8265).
+     pub unicast_groups: bool,
++    /// HT Capabilities TLV announced in our PSF/MIF action frames.
++    pub ht_caps: HtCapabilities,
+ }
+ 
+ impl Config {
+@@ -153,6 +155,7 @@ impl Config {
+             qos_data: false,
+             accept_psf_peers: false,
+             unicast_groups: false,
++            ht_caps: HT,
+         }
+     }
+ }
+@@ -711,7 +714,7 @@ impl Node {
+             psf_interval_tu: PSF_INTERVAL_TU,
+             sequence: &self.sequence,
+             election: &self.election,
+-            ht: Some(HT),
++            ht: Some(self.cfg.ht_caps),
+         };
+         let mif = subtype == frame::subtype::MIF;
+         let bytes = frame::action_frame(self.cfg.addr, seq, subtype, now.micros() as u32, |out| {
+diff --git a/crates/owly-awdl/src/tlv.rs b/crates/owly-awdl/src/tlv.rs
+index 03695f8..37c9cee 100644
+--- a/crates/owly-awdl/src/tlv.rs
++++ b/crates/owly-awdl/src/tlv.rs
+@@ -178,13 +178,20 @@ pub struct HtCapabilities {
+ }
+ 
+ impl HtCapabilities {
+-    /// One spatial stream, all its MCS: what a node here announces.
++    /// One spatial stream, all its MCS: what a node here announces by default.
+     pub const ONE_STREAM: HtCapabilities = HtCapabilities {
+         capabilities: 0x11ce,
+         ampdu_params: 0x1b,
+         rx_mcs: 0xff,
+     };
+ 
++    /// Opt-in 2x2 MIMO (MCS 0-15), Short GI 20 MHz, and 7935-byte max A-MSDU.
++    pub const TWO_STREAM_MAX: HtCapabilities = HtCapabilities {
++        capabilities: 0x19ee,
++        ampdu_params: 0x1b,
++        rx_mcs: 0xffff,
++    };
++
+     /// The mask may be longer than one byte; bits past MCS 31 are
+     /// dropped.
+     pub fn parse(value: &[u8]) -> Result<HtCapabilities, Error> {
+@@ -445,7 +452,11 @@ pub fn put_ht_capabilities(out: &mut Vec<u8>, ht: &HtCapabilities) {
+         v.le16(0);
+         v.le16(ht.capabilities);
+         v.u8(ht.ampdu_params);
+-        v.u8(ht.rx_mcs as u8);
++        if ht.rx_mcs > 0xff {
++            v.le16(ht.rx_mcs as u16);
++        } else {
++            v.u8(ht.rx_mcs as u8);
++        }
+         v.le16(0);
+     });
+ }
+@@ -641,6 +652,22 @@ mod tests {
+         assert_eq!(HtCapabilities::ONE_STREAM.max_amsdu(), 3839);
+         v.truncate(5);
+         assert!(HtCapabilities::parse(&v).is_err());
++
++        let mut encoded_one = Vec::new();
++        put_ht_capabilities(&mut encoded_one, &HtCapabilities::ONE_STREAM);
++        let t_one = tlvs(&encoded_one).next().unwrap().unwrap();
++        assert_eq!(t_one.value.len(), 8);
++        assert_eq!(HtCapabilities::parse(t_one.value).unwrap(), HtCapabilities::ONE_STREAM);
++
++        let mut encoded_two = Vec::new();
++        put_ht_capabilities(&mut encoded_two, &HtCapabilities::TWO_STREAM_MAX);
++        let t_two = tlvs(&encoded_two).next().unwrap().unwrap();
++        assert_eq!(t_two.value.len(), 9);
++        let parsed = HtCapabilities::parse(t_two.value).unwrap();
++        assert_eq!(parsed, HtCapabilities::TWO_STREAM_MAX);
++        assert_eq!(parsed.rx_mcs, 0xffff);
++        assert!(parsed.sgi20());
++        assert_eq!(parsed.max_amsdu(), 7935);
+     }
+ 
+     #[test]
+diff --git a/crates/owly-cli/src/standalone.rs b/crates/owly-cli/src/standalone.rs
+index 6e8056d..9a15d82 100644
+--- a/crates/owly-cli/src/standalone.rs
++++ b/crates/owly-cli/src/standalone.rs
+@@ -7,6 +7,7 @@ use std::process::Command;
+ use std::process::ExitCode;
+ use std::time::Duration;
+ 
++use owly_awdl::tlv::HtCapabilities;
+ use owly_awdl::{Channel, Config, MacAddr, PeerInfo, Presence, RadioConstraints};
+ use owly_radio::native::Native;
+ use tokio::signal::unix::{SignalKind, signal};
+@@ -32,6 +33,9 @@ pub struct Args {
+     /// Presence mode: `share` (follow peer's slots on our channel) or `fixed` (all 16 slots).
+     #[arg(long, default_value = "share")]
+     pub presence: String,
++    /// HT Capabilities TLV profile: `default` (1SS / 3839B A-MSDU) or `high` (2SS / SGI20 / 7935B A-MSDU).
++    #[arg(long, default_value = "default")]
++    pub ht_caps: String,
+     /// Minimum peer RSSI in dBm (omit to accept peers at any RSSI).
+     #[arg(long, allow_hyphen_values = true)]
+     pub rssi_min: Option<i8>,
+@@ -115,6 +119,11 @@ pub async fn run(args: Args) -> Result<ExitCode, String> {
+         "share" | "shared" => Presence::Share,
+         other => return Err(format!("presence must be 'fixed' or 'share', not {other:?}")),
+     };
++    let ht_caps = match args.ht_caps.as_str() {
++        "default" | "1ss" => HtCapabilities::ONE_STREAM,
++        "high" | "2ss" => HtCapabilities::TWO_STREAM_MAX,
++        other => return Err(format!("ht-caps must be 'default' or 'high', not {other:?}")),
++    };
+     let mac = match &args.mac {
+         Some(s) => s
+             .parse::<MacAddr>()
+@@ -133,6 +142,7 @@ pub async fn run(args: Args) -> Result<ExitCode, String> {
+     cfg.rssi_threshold = args.rssi_min;
+     cfg.qos_data = true;
+     cfg.accept_psf_peers = true;
++    cfg.ht_caps = ht_caps;
+ 
+     let (peers_tx, mut peers_rx) = watch::channel::<Vec<PeerInfo>>(Vec::new());
+     write_peers_file(&args.peers_file, &[]);
+@@ -143,12 +153,13 @@ pub async fn run(args: Args) -> Result<ExitCode, String> {
+     let mut failed = node.failed();
+ 
+     eprintln!(
+-        "{} is up on {} (ch {} / {} MHz, {:?}): {}%{} ({}) name={:?}",
++        "{} is up on {} (ch {} / {} MHz, {:?}, ht={}): {}%{} ({}) name={:?}",
+         args.tap,
+         args.monitor,
+         channel.0,
+         channel.freq_mhz().unwrap_or(0),
+         presence,
++        args.ht_caps,
+         mac.link_local(),
+         args.tap,
+         mac,

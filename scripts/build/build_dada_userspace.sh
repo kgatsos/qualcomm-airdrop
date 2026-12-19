@@ -16,7 +16,7 @@ DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR" "$DIST_DIR"
 
-echo "=== [1/2] Building static ARM64 owly (0003..0008) ==="
+echo "=== [1/2] Building static ARM64 owly (0003..0009) ==="
 REPO_ROOT="$REPO_ROOT" \
 WORK_DIR="$WORK_DIR" \
 OUT_DIR="$OUT_DIR" \
